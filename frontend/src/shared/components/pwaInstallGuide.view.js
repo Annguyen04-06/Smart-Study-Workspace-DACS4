@@ -1,8 +1,11 @@
 /**
  * View thuần (chỉ trả về chuỗi HTML tĩnh) cho nút "Tải App" và các hộp thoại hướng dẫn cài đặt PWA:
- * - iPhone / iPad: minh họa 2 bước Chia sẻ (Share) -> Thêm vào MH chính (Add to Home Screen)
- * - Android / Máy tính khi trình duyệt chưa cấp beforeinstallprompt: hướng dẫn cài thủ công qua menu
+ * - Tự động nhận diện khi có link HTTPS nâng cấp (từ HTTP LAN -> chuyển 1 chạm sang HTTPS để cài App).
+ * - iPhone / iPad: minh họa 2 bước Chia sẻ (Share) -> Thêm vào MH chính (Add to Home Screen).
+ * - Android / Máy tính: hướng dẫn cài nhanh + nút mở Mã QR cài trên Điện thoại.
  */
+
+import { escapeHtml } from '../utils/dom.utils.js';
 
 const SHARE_ICON_SVG = `
     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -20,21 +23,28 @@ const DOWNLOAD_ICON_SVG = `
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
     </svg>`;
 
-export function renderInstallButtonContent() {
-    return `${DOWNLOAD_ICON_SVG}<span class="pwa-install-label">Tải App</span>`;
+export function renderInstallButtonContent({ isOneTapReady = false } = {}) {
+    const readyDot = isOneTapReady
+        ? '<span class="h-1.5 w-1.5 rounded-full bg-emerald-300 animate-pulse" aria-hidden="true"></span>'
+        : '';
+    return `${DOWNLOAD_ICON_SVG}<span class="pwa-install-label">${isOneTapReady ? 'Cài App' : 'Tải App'}</span>${readyDot}`;
 }
 
 function renderStepBadge(stepNumber) {
     return `<span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-extrabold text-white shadow-md shadow-indigo-500/30">${stepNumber}</span>`;
 }
 
-function renderInsecureContextNotice(isSecureContext) {
+function renderInsecureContextNotice(isSecureContext, httpsUpgradeUrl) {
     if (isSecureContext) return '';
+    const upgradeAction = httpsUpgradeUrl
+        ? `<a href="${escapeHtml(httpsUpgradeUrl)}" class="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-md hover:bg-indigo-500 transition">
+                Mở bản HTTPS để Cài đặt 1 chạm ngay &rarr;
+           </a>`
+        : '';
     return `
         <div class="mb-4 rounded-2xl border border-amber-300/70 bg-amber-50 dark:bg-amber-500/10 dark:border-amber-400/30 p-3 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
-            <strong>Bạn đang mở qua HTTP (mạng LAN).</strong> Trình duyệt chỉ cấp đầy đủ tính năng App (toàn màn hình, chạy offline)
-            khi truy cập bằng đường dẫn <strong>HTTPS</strong>. Hãy quét mã QR trên trang <em>QR Portal</em> để mở link
-            <code class="font-mono">https://…trycloudflare.com</code> rồi cài lại.
+            <strong>Bạn đang mở qua HTTP (mạng LAN).</strong> Trình duyệt chỉ bật hộp thoại cài App 1 chạm khi truy cập qua <strong>HTTPS</strong>.
+            ${upgradeAction}
         </div>
     `;
 }
@@ -42,13 +52,13 @@ function renderInsecureContextNotice(isSecureContext) {
 /**
  * Hướng dẫn trực quan 2 bước cho iPhone / iPad (Safari không hỗ trợ beforeinstallprompt).
  */
-export function renderIosInstallGuide({ isSafari, isSecureContext }) {
+export function renderIosInstallGuide({ isSafari, isSecureContext, httpsUpgradeUrl = null }) {
     const browserNote = isSafari
         ? 'Nút <strong>Chia sẻ</strong> nằm ở thanh công cụ phía dưới (iPhone) hoặc phía trên (iPad) của Safari.'
         : 'Trên Chrome / trình duyệt khác của iOS, nút <strong>Chia sẻ</strong> nằm ở góc phải thanh địa chỉ. Khuyên dùng <strong>Safari</strong> để cài đặt ổn định nhất.';
 
     return `
-        ${renderInsecureContextNotice(isSecureContext)}
+        ${renderInsecureContextNotice(isSecureContext, httpsUpgradeUrl)}
         <ol class="space-y-4">
             <li class="flex gap-3">
                 ${renderStepBadge(1)}
@@ -85,9 +95,6 @@ export function renderIosInstallGuide({ isSafari, isSecureContext }) {
                             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
                         </div>
                     </div>
-                    <p class="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                        Biểu tượng <strong>SmartStudy</strong> sẽ xuất hiện trên màn hình chính — mở từ đó để dùng như ứng dụng gốc (toàn màn hình, không thanh địa chỉ).
-                    </p>
                 </div>
             </li>
         </ol>
@@ -99,25 +106,33 @@ export function renderIosInstallGuide({ isSafari, isSecureContext }) {
 }
 
 /**
- * Hướng dẫn cài thủ công khi trình duyệt chưa phát sự kiện beforeinstallprompt
- * (Firefox, Samsung Internet, đã từ chối lời mời trước đó hoặc đang mở qua HTTP LAN).
+ * Hướng dẫn cài nhanh khi trình duyệt chưa cấp beforeinstallprompt
+ * (Firefox, ứng dụng đã cài sẵn trên máy, hoặc đang mở qua HTTP LAN).
  */
-export function renderManualInstallGuide({ isAndroid, isSecureContext }) {
+export function renderManualInstallGuide({ isAndroid, isSecureContext, httpsUpgradeUrl = null }) {
     const primarySteps = isAndroid
         ? `
             <li class="flex gap-3">${renderStepBadge(1)}<p class="text-sm leading-snug">Mở menu <strong>&#8942;</strong> ở góc trên bên phải của Chrome (hoặc menu <strong>&#9776;</strong> của Samsung Internet).</p></li>
-            <li class="flex gap-3">${renderStepBadge(2)}<p class="text-sm leading-snug">Chọn <strong>"Cài đặt ứng dụng"</strong> hoặc <strong>"Thêm vào màn hình chính"</strong> rồi xác nhận <strong>Cài đặt</strong>.</p></li>
+            <li class="flex gap-3">${renderStepBadge(2)}<p class="text-sm leading-snug">Chọn <strong>"Cài đặt ứng dụng"</strong> hoặc <strong>"Thêm vào màn hình chính"</strong> rồi bấm <strong>Cài đặt</strong>.</p></li>
           `
         : `
-            <li class="flex gap-3">${renderStepBadge(1)}<p class="text-sm leading-snug">Trên <strong>Chrome / Edge</strong>: bấm biểu tượng <strong>Cài đặt (&#8853;)</strong> ở cuối thanh địa chỉ, hoặc mở menu <strong>&#8942; / &hellip;</strong> &rarr; <strong>Ứng dụng</strong> &rarr; <strong>Cài đặt Smart Study</strong>.</p></li>
-            <li class="flex gap-3">${renderStepBadge(2)}<p class="text-sm leading-snug">Trên <strong>Safari macOS</strong>: chọn menu <strong>Tệp</strong> &rarr; <strong>Thêm vào Dock</strong>. Firefox máy tính hiện chưa hỗ trợ cài đặt PWA.</p></li>
+            <li class="flex gap-3">${renderStepBadge(1)}<p class="text-sm leading-snug">Trên <strong>Chrome / Edge</strong>: bấm biểu tượng <strong>Cài đặt (&#8853;)</strong> ngay góc phải thanh địa chỉ, hoặc menu <strong>&#8942;</strong> &rarr; <strong>Truyền, lưu và chia sẻ</strong> &rarr; <strong>Cài đặt Smart Study</strong>.</p></li>
+            <li class="flex gap-3">${renderStepBadge(2)}<p class="text-sm leading-snug">Nếu trước đó bạn đã từng cài Smart Study trên máy này, trình duyệt sẽ tự ẩn hộp thoại gợi ý — hãy bấm biểu tượng <strong>Mở trong ứng dụng</strong> ở cuối thanh địa chỉ.</p></li>
           `;
 
+    const qrShortcut = !isAndroid
+        ? `<button type="button" data-pwa-action="open-qr"
+                class="mt-3 w-full rounded-2xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 py-2.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 transition">
+                Hoặc quét Mã QR để cài lên Điện thoại (HTTPS)
+           </button>`
+        : '';
+
     return `
-        ${renderInsecureContextNotice(isSecureContext)}
+        ${renderInsecureContextNotice(isSecureContext, httpsUpgradeUrl)}
         <ol class="space-y-3.5">${primarySteps}</ol>
+        ${qrShortcut}
         <button type="button" data-sheet-close
-            class="mt-5 w-full rounded-2xl btn-primary-glow py-3 text-sm font-bold">
+            class="mt-3 w-full rounded-2xl btn-primary-glow py-3 text-sm font-bold">
             Đã hiểu
         </button>
     `;

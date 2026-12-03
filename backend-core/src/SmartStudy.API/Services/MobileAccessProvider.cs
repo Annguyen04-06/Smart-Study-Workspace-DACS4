@@ -6,7 +6,7 @@ using Microsoft.Extensions.Options;
 namespace SmartStudy.API.Services;
 
 /// <summary>
-/// Thông tin mở App trên điện thoại: link HTTPS công khai (cài PWA 1 chạm, dùng Micro) và link mạng LAN.
+/// Thông tin mở App trên điện thoại: đường dẫn HTTPS công khai (VPS/Cloud) và đường dẫn mạng nội bộ (nếu cùng LAN).
 /// </summary>
 public sealed record MobileAccessInfo(
     string? PublicHttpsUrl,
@@ -19,54 +19,66 @@ public sealed class MobileAccessOptions
 {
     public const string SectionName = "MobileAccess";
 
-    /// <summary>File do daemon-watchdog ghi link Cloudflare Tunnel (tương đối theo ContentRoot của API).</summary>
-    public string TunnelUrlFile { get; set; } = "../../../scripts/local-vps/current-tunnel-url.txt";
+    /// <summary>URL HTTPS công khai của VPS/Cloud thật (ví dụ https://study.yourdomain.com).</summary>
+    public string? PublicBaseUrl { get; set; }
 
-    public int LanPort { get; set; } = 5500;
-
-    /// <summary>Daemon xác minh link và ghi lại file mỗi ~60 giây; quá hạn này coi như đường hầm đã tắt.</summary>
-    public int TunnelHeartbeatSeconds { get; set; } = 150;
+    public int LanPort { get; set; } = 5000;
 }
 
 /// <summary>
-/// Đọc link HTTPS mới nhất từ current-tunnel-url.txt (daemon-watchdog chỉ ghi khi link đã kiểm chứng sống, ghi lại
-/// định kỳ làm "nhịp tim") và tự dò IP mạng LAN của máy chủ (ưu tiên card mạng có Default Gateway, cache 30 giây).
+/// Cung cấp URL HTTPS công khai (từ cấu hình VPS/Cloud hoặc RENDER_EXTERNAL_URL) và danh sách IP LAN
+/// phục vụ nút Mã QR Kết nối Điện thoại mà không cần bất kỳ tiến trình chạy nền hay Local VPS nào trên máy tính cá nhân.
 /// </summary>
 public sealed class MobileAccessProvider
 {
     private static readonly TimeSpan LanIpCacheDuration = TimeSpan.FromSeconds(30);
-    private static readonly string[] VirtualAdapterMarkers = ["vEthernet", "VirtualBox", "VMware", "Hyper-V", "WSL", "Docker", "Radmin", "Loopback"];
+    private static readonly string[] VirtualAdapterMarkers = ["vEthernet", "VirtualBox", "VMware", "Hyper-V", "WSL", "Docker", "Radmin", "NordLynx", "Loopback"];
 
     private readonly MobileAccessOptions _options;
-    private readonly string _tunnelUrlFile;
     private readonly object _lanLock = new();
-    private string? _cachedLanIp;
+    private IReadOnlyList<string> _cachedLanIps = Array.Empty<string>();
     private DateTime _lanIpCachedAtUtc = DateTime.MinValue;
 
-    public MobileAccessProvider(IOptions<MobileAccessOptions> options, IHostEnvironment environment)
+    public MobileAccessProvider(IOptions<MobileAccessOptions> options)
     {
         _options = options.Value;
-        _tunnelUrlFile = Path.GetFullPath(_options.TunnelUrlFile, environment.ContentRootPath);
     }
+
+    public int ConfiguredLanPort => _options.LanPort > 0 ? _options.LanPort : 5000;
 
     public MobileAccessInfo GetMobileAccess(bool includeLanUrl)
     {
-        var (tunnelUrl, updatedAtUtc) = ReadTunnelUrl();
-        var isTunnelActive = tunnelUrl is not null
-            && updatedAtUtc is not null
-            && (DateTime.UtcNow - updatedAtUtc.Value).TotalSeconds <= _options.TunnelHeartbeatSeconds;
+        var publicUrl = ResolvePublicHttpsUrl();
+        var isPublicHttps = publicUrl is not null;
+        var lanIp = includeLanUrl ? GetPrimaryLanIpAddress() : null;
 
-        var lanIp = includeLanUrl ? GetLanIpAddress() : null;
         return new MobileAccessInfo(
-            PublicHttpsUrl: isTunnelActive ? tunnelUrl : null,
-            LanUrl: lanIp is null ? null : $"http://{lanIp}:{_options.LanPort}",
-            IsTunnelActive: isTunnelActive,
-            UpdatedAt: updatedAtUtc);
+            PublicHttpsUrl: publicUrl,
+            LanUrl: lanIp is null ? null : $"http://{lanIp}:{ConfiguredLanPort}",
+            IsTunnelActive: isPublicHttps,
+            UpdatedAt: isPublicHttps ? DateTime.UtcNow : null);
     }
 
     /// <summary>
-    /// Chỉ trả IP nội bộ cho thiết bị trong mạng LAN/máy chủ; người truy cập qua Internet (Cloudflare) không thấy IP nội bộ.
+    /// Trả về danh sách địa chỉ IPv4 mạng LAN vật lý hiện tại của máy chủ (loại trừ card ảo/VPN).
     /// </summary>
+    public IReadOnlyList<string> GetAllLanIpAddresses()
+    {
+        lock (_lanLock)
+        {
+            if (DateTime.UtcNow - _lanIpCachedAtUtc < LanIpCacheDuration)
+            {
+                return _cachedLanIps;
+            }
+
+            _cachedLanIps = DetectLanIpAddresses();
+            _lanIpCachedAtUtc = DateTime.UtcNow;
+            return _cachedLanIps;
+        }
+    }
+
+    public string? GetPrimaryLanIpAddress() => GetAllLanIpAddresses().FirstOrDefault();
+
     public static bool IsLocalNetworkAddress(IPAddress? address)
     {
         if (address is null)
@@ -93,68 +105,44 @@ public sealed class MobileAccessProvider
             || (bytes[0] == 169 && bytes[1] == 254);
     }
 
-    private (string? Url, DateTime? UpdatedAtUtc) ReadTunnelUrl()
+    private string? ResolvePublicHttpsUrl()
     {
-        if (!File.Exists(_tunnelUrlFile))
-        {
-            return (null, null);
-        }
+        var raw = !string.IsNullOrWhiteSpace(_options.PublicBaseUrl)
+            ? _options.PublicBaseUrl.Trim()
+            : Environment.GetEnvironmentVariable("RENDER_EXTERNAL_URL")?.Trim();
 
-        try
+        if (Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
         {
-            // Daemon có thể đang ghi file cùng lúc => mở chế độ chia sẻ đọc/ghi
-            using var stream = new FileStream(_tunnelUrlFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            var firstLine = reader.ReadLine()?.Trim();
-            var isValidHttpsUrl = Uri.TryCreate(firstLine, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
-            return (isValidHttpsUrl ? uri!.GetLeftPart(UriPartial.Authority) : null, File.GetLastWriteTimeUtc(_tunnelUrlFile));
+            return uri.GetLeftPart(UriPartial.Authority);
         }
-        catch (IOException)
-        {
-            return (null, null);
-        }
+        return null;
     }
 
-    private string? GetLanIpAddress()
+    private static IReadOnlyList<string> DetectLanIpAddresses()
     {
-        lock (_lanLock)
-        {
-            if (DateTime.UtcNow - _lanIpCachedAtUtc < LanIpCacheDuration)
-            {
-                return _cachedLanIp;
-            }
-
-            _cachedLanIp = DetectLanIpAddress();
-            _lanIpCachedAtUtc = DateTime.UtcNow;
-            return _cachedLanIp;
-        }
-    }
-
-    private static string? DetectLanIpAddress()
-    {
-        var candidates = NetworkInterface.GetAllNetworkInterfaces()
+        return NetworkInterface.GetAllNetworkInterfaces()
             .Where(nic => nic.OperationalStatus == OperationalStatus.Up
                 && nic.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
-            .Select(nic =>
+            .SelectMany(nic =>
             {
                 var properties = nic.GetIPProperties();
-                var ipv4 = properties.UnicastAddresses
-                    .Select(unicast => unicast.Address)
-                    .FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork
-                        && !IPAddress.IsLoopback(ip)
-                        && !ip.ToString().StartsWith("169.254.", StringComparison.Ordinal));
                 var hasDefaultGateway = properties.GatewayAddresses.Any(gateway =>
                     gateway.Address.AddressFamily == AddressFamily.InterNetwork && !gateway.Address.Equals(IPAddress.Any));
                 var isVirtual = VirtualAdapterMarkers.Any(marker =>
                     nic.Name.Contains(marker, StringComparison.OrdinalIgnoreCase)
                     || nic.Description.Contains(marker, StringComparison.OrdinalIgnoreCase));
-                return (Address: ipv4, HasDefaultGateway: hasDefaultGateway, IsVirtual: isVirtual);
-            })
-            .Where(candidate => candidate.Address is not null)
-            .OrderByDescending(candidate => candidate.HasDefaultGateway)
-            .ThenBy(candidate => candidate.IsVirtual)
-            .ToList();
 
-        return candidates.FirstOrDefault().Address?.ToString();
+                return properties.UnicastAddresses
+                    .Select(unicast => unicast.Address)
+                    .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork
+                        && !IPAddress.IsLoopback(ip)
+                        && !ip.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                    .Select(ip => (Address: ip.ToString(), HasDefaultGateway: hasDefaultGateway, IsVirtual: isVirtual));
+            })
+            .Where(candidate => !candidate.IsVirtual)
+            .OrderByDescending(candidate => candidate.HasDefaultGateway)
+            .Select(candidate => candidate.Address)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 }

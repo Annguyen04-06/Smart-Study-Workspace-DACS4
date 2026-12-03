@@ -1,30 +1,26 @@
 @echo off
 REM ===============================================================================
-REM       SMART STUDY WORKSPACE -- 1-CLICK LAUNCHER (PC & MOBILE SUPPORT)
-REM   Bat he thong CHAY NGAM 24/7 (khong mo cua so den nao):
-REM     - C# Backend All-in-One: giao dien + API + SignalR tren cong 5000 VA 5500
-REM     - Python AI Microservice: cong 8000 (noi bo)
-REM   Dong cua so nay hay tat terminal deu KHONG lam web ngung chay.
-REM   Tat han: stop-app.bat | Mo ra Internet HTTPS: local-vps\run-local-vps.bat
-REM   Tai khoan test: xem file TAI-KHOAN-TEST.txt o thu muc goc du an (khong in ra day).
+REM  SMART STUDY WORKSPACE - CHAY DEV THU CONG (KHONG CHAY NEN / KHONG AUTOSTART)
+REM  Mo 2 cua so terminal truc quan cho AI Service (:8000) va Backend+Web (:5000).
+REM  Dong 2 cua so hoac chay stop-app.bat la tat sach 100%, khong luu gi duoi nen.
 REM ===============================================================================
 chcp 65001 >nul
-title Smart Study Workspace Launcher
+setlocal
+title Smart Study Workspace - Dev Launcher
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0local-vps\daemon-watchdog.ps1" -Start
-if errorlevel 1 goto :error
+set "PROJECT_ROOT=%~dp0.."
 
-REM Tu dong mo trinh duyet mac dinh tren may tinh
-start "" http://localhost:5500
+echo [*] Dang mo AI Microservice (port 8000)...
+if exist "%PROJECT_ROOT%\ai-service\.venv\Scripts\python.exe" (
+    start "SmartStudy AI (:8000)" cmd /k "cd /d "%PROJECT_ROOT%\ai-service" && .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+) else (
+    start "SmartStudy AI (:8000)" cmd /k "cd /d "%PROJECT_ROOT%\ai-service" && python -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+)
 
-echo Nhan phim bat ky de dong cua so nay (he thong van tiep tuc chay ngam).
-pause >nul
+echo [*] Dang mo Backend Core + Frontend All-in-One (port 5000)...
+start "SmartStudy Backend (:5000)" cmd /k "cd /d "%PROJECT_ROOT%\backend-core\src\SmartStudy.API" && dotnet run --urls http://localhost:5000"
+
+timeout /t 4 /nobreak >nul
+start "" http://localhost:5000
+echo [OK] Da mo 2 cua so Dev. Khi khong dung nua chi can dong 2 cua so do la tat han.
 exit /b 0
-
-:error
-echo.
-echo ===============================================================================
-echo     CO LOI XAY RA TRONG QUA TRINH KHOI DONG - XEM NHAT KY TRONG scripts\local-vps\logs
-echo ===============================================================================
-pause
-exit /b 1

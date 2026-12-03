@@ -1,0 +1,70 @@
+# =============================================================================
+# Smart Study Workspace — Render.com 1-Click Blueprint (Chạy Miễn phí 24/7)
+# Đẩy code lên GitHub -> Render Dashboard -> New + -> Blueprint -> chọn repo này.
+# Tự động dựng trọn gói 2 Web Service HTTPS kết nối nội bộ với nhau:
+#   1. smartstudy-ai  : Python FastAPI Microservice (Google Gemini 2.5 Flash)
+#   2. smartstudy-web : ASP.NET Core 8 All-in-One (API + SignalR + Frontend PWA + SQLite Cloud DB)
+# =============================================================================
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Tầng AI Microservice (Python 3.11 + FastAPI + google-genai)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: smartstudy-ai
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./ai-service/Dockerfile
+    dockerContext: ./ai-service
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: GEMINI_MODEL_NAME
+        value: gemini-2.5-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: INTERNAL_API_KEY
+        generateValue: true
+
+  # ---------------------------------------------------------------------------
+  # 2. Tầng Backend Core + SignalR + Frontend PWA All-in-One (.NET 8 + SQLite)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: smartstudy-web
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile.cloud
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DatabaseProvider
+        value: Sqlite
+      - key: ConnectionStrings__SqliteConnection
+        value: Data Source=/app/data/smartstudy_cloud.db
+      - key: FrontendHosting__RootPath
+        value: /app/frontend
+      - key: KeepAlive__Enabled
+        value: "true"
+      - key: KeepAlive__IntervalMinutes
+        value: "13"
+      - key: KeepAlive__PingAiService
+        value: "true"
+      - key: JwtSettings__SecretKey
+        generateValue: true
+      - key: AiMicroservice__BaseUrl
+        fromService:
+          type: web
+          name: smartstudy-ai
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: AiMicroservice__InternalApiKey
+        fromService:
+          type: web
+          name: smartstudy-ai
+          envVarKey: INTERNAL_API_KEY

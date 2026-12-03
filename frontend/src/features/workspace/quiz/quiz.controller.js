@@ -164,6 +164,44 @@ export function createQuizController({ roomId, onExpandPane, onQuizSubmitted, on
             quizzes = await quizApi.getRoomQuizzes(roomId);
             onQuizSubmitted?.();
         } catch (err) {
+            if (err?.statusCode === 0 || !navigator.onLine) {
+                const answeredCount = answersPayload.filter((a) => Boolean(a.selectedOption)).length;
+                const completedQuiz = activeQuiz;
+                activeQuiz = null;
+                await offlineDb.enqueueSyncAction('QUIZ_SUBMISSION_DRAFT', {
+                    quizId: completedQuiz.id,
+                    quizTitle: completedQuiz.title,
+                    timeSpentSeconds: elapsedSeconds,
+                    answers: answersPayload
+                }).catch(() => {});
+
+                if (stageContainerEl) {
+                    const summaryRows = completedQuiz.questions.map((q) => {
+                        const picked = selectedAnswers.get(q.id) || 'Chưa chọn';
+                        return `
+                            <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-xs space-y-1">
+                                <p class="font-bold text-slate-900 dark:text-white">Câu ${q.orderIndex}: ${escapeHtml(q.questionText)}</p>
+                                <p class="text-indigo-700 dark:text-indigo-300 font-semibold">Lựa chọn của bạn: ${escapeHtml(picked)}</p>
+                            </div>
+                        `;
+                    }).join('');
+                    stageContainerEl.innerHTML = `
+                        <div class="space-y-3">
+                            <div class="rounded-2xl border border-amber-300/80 dark:border-amber-500/35 bg-amber-50/90 dark:bg-amber-500/10 p-4 space-y-1.5">
+                                <p class="text-sm font-extrabold text-amber-900 dark:text-amber-200">Đã lưu bài luyện tập Ngoại tuyến (${answeredCount}/${completedQuiz.questions.length} câu)</p>
+                                <p class="text-xs text-amber-800/90 dark:text-amber-200/80">Bạn đã hoàn thành đề "${escapeHtml(completedQuiz.title)}" khi ngoại tuyến. Khi có kết nối máy chủ trở lại, bạn có thể nộp chính thức để hệ thống chấm điểm thang 10 và ghi Bảng xếp hạng.</p>
+                            </div>
+                            <div class="space-y-2">${summaryRows}</div>
+                            <button type="button" data-quiz-action="back-to-list"
+                                class="w-full rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-500 transition">
+                                Quay lại danh sách Đề thi
+                            </button>
+                        </div>
+                    `;
+                }
+                toast.info('Đã lưu nháp bài luyện đề Quiz ngoại tuyến!');
+                return;
+            }
             toast.error(err.message || 'Nộp bài thi thất bại.');
         } finally {
             isSubmitting = false;

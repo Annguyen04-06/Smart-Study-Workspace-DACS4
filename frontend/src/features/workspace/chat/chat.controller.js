@@ -12,6 +12,7 @@
 
 import { signalrClient } from '../../../core/realtime/signalrClient.js';
 import { offlineDb } from '../../../core/storage/offlineDb.service.js';
+import { offlineStore } from '../../../core/storage/offlineStore.js';
 import { enhanceMarkdownContainer } from '../../../shared/components/markdownViewer.component.js';
 import { sendDesktopNotification } from '../../../shared/components/notification.service.js';
 import { toast } from '../../../shared/components/toast.component.js';
@@ -120,6 +121,11 @@ export function createChatController({ roomId, currentUser, roomName = '', onSav
         if (newestMessageId === null || msg.id > newestMessageId) {
             newestMessageId = msg.id;
         }
+    };
+
+    const persistCurrentChatCache = () => {
+        if (messagesById.size === 0) return;
+        offlineStore.saveRoomChatHistory(roomId, Array.from(messagesById.values())).catch(() => {});
     };
 
     const createMessageElement = (msg, options = {}) =>
@@ -263,6 +269,7 @@ export function createChatController({ roomId, currentUser, roomName = '', onSav
         }
 
         rememberMessage(savedMsg);
+        persistCurrentChatCache();
         const element = createMessageElement(savedMsg, { isRealtimeNew: false });
         if (pending?.element?.isConnected) {
             pending.element.replaceWith(element);
@@ -386,6 +393,7 @@ export function createChatController({ roomId, currentUser, roomName = '', onSav
 
         const shouldStickToBottom = isNearBottom();
         rememberMessage(msg);
+        persistCurrentChatCache();
         const finalElement = createMessageElement(msg, {
             isRealtimeNew: false,
             responseStats: { firstChunkMs: payload.firstChunkMs, durationMs: payload.durationMs }
@@ -557,6 +565,7 @@ export function createChatController({ roomId, currentUser, roomName = '', onSav
         }
 
         rememberMessage(msg);
+        persistCurrentChatCache();
         qs('#chat-empty-hint', messagesListEl)?.remove();
 
         const element = createMessageElement(msg, { isRealtimeNew: true });
@@ -610,14 +619,42 @@ export function createChatController({ roomId, currentUser, roomName = '', onSav
                 })
                 .join('');
 
+            persistCurrentChatCache();
             enhanceMarkdownContainer(messagesListEl);
             scrollToComfortableBottom(false, false);
-        } catch (err) {
-            const cachedPinned = await offlineDb.getCachedPinnedMessages(roomId);
+        } catch {
+            const [cachedPinned, cachedHistory] = await Promise.all([
+                offlineDb.getCachedPinnedMessages(roomId),
+                offlineStore.getRoomChatHistory(roomId)
+            ]);
             if (cachedPinned.length > 0) {
                 pinnedMessages = cachedPinned;
                 renderPinnedBanner();
             }
+
+            if (cachedHistory.length > 0) {
+                messagesById.clear();
+                oldestMessageId = null;
+                newestMessageId = null;
+                hasMoreHistory = false;
+                loadOlderBtn?.classList.add('hidden');
+
+                const noticeBanner = `
+                    <div class="mb-3 rounded-xl border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/85 dark:bg-amber-500/10 px-3.5 py-2 text-center text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                        Đang hiển thị ${cachedHistory.length} tin nhắn &amp; câu trả lời @bot đã lưu trong bộ nhớ đệm Ngoại tuyến.
+                    </div>
+                `;
+                messagesListEl.innerHTML = noticeBanner + cachedHistory
+                    .map((m) => {
+                        rememberMessage(m);
+                        return renderMessageItem(m, currentUser.id, { isRealtimeNew: false });
+                    })
+                    .join('');
+                enhanceMarkdownContainer(messagesListEl);
+                scrollToComfortableBottom(false, false);
+                return;
+            }
+
             messagesListEl.innerHTML = `
                 <div id="chat-empty-hint" class="py-10 text-center space-y-2">
                     <p class="text-sm font-bold text-amber-700 dark:text-amber-300">Đang ở chế độ Ngoại tuyến</p>

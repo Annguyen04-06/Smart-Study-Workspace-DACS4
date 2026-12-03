@@ -1,11 +1,9 @@
 /*
- * Điểm khởi chạy SmartStudy.API — All-in-One Host trên cổng 5000 và 5500
- * (daemon-watchdog chạy: --urls "http://0.0.0.0:5000;http://0.0.0.0:5500"):
+ * Điểm khởi chạy SmartStudy.API — All-in-One Host (.NET 8 + SignalR + Static Frontend):
  * - REST API (/api/...), SignalR Hub (/hubs/study-room), Swagger (/swagger)
  * - File tĩnh đã tải lên (wwwroot/uploads: PDF, Avatar)
- * - Toàn bộ giao diện /frontend (HTML/JS/CSS/PWA) phục vụ cùng origin
+ * - Toàn bộ giao diện /frontend (HTML/JS/CSS/PWA) phục vụ cùng origin trên cổng 5000 (hoặc biến môi trường PORT trên VPS/Cloud)
  * - Nén Brotli/Gzip cho HTML/JS/CSS/JSON (bỏ qua /hubs để không ảnh hưởng SignalR)
- * => Triệt tiêu lỗi CORS và lỗi HTTPS Mixed Content khi truy cập qua Cloudflare Tunnel.
  */
 using System.IO.Compression;
 using System.Text.Json;
@@ -39,7 +37,17 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 // Nạp cấu hình bí mật cục bộ (như GoogleSmtp AppPassword) có hỗ trợ Hot-Reload và không đẩy lên Git
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
 
-// Nhận diện đúng scheme HTTPS + IP thật của client khi đi qua Cloudflare Tunnel / Reverse Proxy
+// Cấu hình Kestrel lắng nghe toàn cục 0.0.0.0:5000 (hoặc biến môi trường PORT khi triển khai trên Cloud như Render.com)
+var hasCliUrls = args.Any(a => a.StartsWith("--urls", StringComparison.OrdinalIgnoreCase));
+var envAspNetUrls = Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
+var cloudPort = Environment.GetEnvironmentVariable("PORT")?.Trim();
+if (!hasCliUrls && string.IsNullOrWhiteSpace(envAspNetUrls))
+{
+    var listenPort = int.TryParse(cloudPort, out var parsedPort) && parsedPort > 0 ? parsedPort : 5000;
+    builder.WebHost.UseUrls($"http://0.0.0.0:{listenPort}");
+}
+
+// Nhận diện đúng scheme HTTPS + IP thật của client khi đi qua Cloudflare Tunnel / Reverse Proxy / Render
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
@@ -48,16 +56,14 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 
 const string UniversalCorsPolicy = "SmartStudyUniversalCors";
-var configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 
-// CORS động: chấp nhận Origin khai báo trong appsettings, Localhost, dải IP LAN, Radmin VPN (26.x),
-// mọi tên miền *.trycloudflare.com (Cloudflare Quick Tunnel) và *.ngrok-free.app
+// CORS mở linh hoạt có hỗ trợ Credentials cho mọi dải IP Wi-Fi LAN, điện thoại và tên miền Cloud (SignalR WebSockets)
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(UniversalCorsPolicy, policy =>
     {
         policy
-            .SetIsOriginAllowed(origin => IsTrustedOrigin(origin, configuredOrigins))
+            .SetIsOriginAllowed(_ => true)
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials();
@@ -78,9 +84,15 @@ var resolvedFrontendRoot = ResolveFrontendDirectory(
     AppContext.BaseDirectory);
 builder.Services.AddSingleton(new AppVersionProvider(resolvedFrontendRoot));
 
-// Link mở App trên điện thoại (Cloudflare Tunnel HTTPS do daemon-watchdog ghi + IP mạng LAN)
+// Link mở App trên điện thoại (URL HTTPS của VPS/Cloud thật hoặc IP mạng LAN khi chạy Dev)
 builder.Services.Configure<MobileAccessOptions>(builder.Configuration.GetSection(MobileAccessOptions.SectionName));
 builder.Services.AddSingleton<MobileAccessProvider>();
+
+// Cơ chế Self Keep-Alive Ping định kỳ trên Cloud miễn phí (Render.com)
+builder.Services.Configure<KeepAliveOptions>(builder.Configuration.GetSection(KeepAliveOptions.SectionName));
+builder.Services.AddHttpClient("SelfKeepAlive");
+builder.Services.AddSingleton<SelfKeepAliveService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SelfKeepAliveService>());
 
 // Nén phản hồi Brotli (ưu tiên) + Gzip: giảm mạnh dung lượng HTML/JS/CSS/JSON trên mạng 4G/Wi-Fi
 builder.Services.AddResponseCompression(options =>
@@ -169,7 +181,9 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
-// Khởi chạy tự động tạo bảng và nạp dữ liệu mẫu khi kết nối SQL Server sẵn sàng
+var activeDatabaseProvider = SmartStudy.Infrastructure.DependencyInjection.ResolveDatabaseProvider(builder.Configuration);
+
+// Khởi chạy tự động tạo bảng và nạp dữ liệu mẫu khi kết nối CSDL (SQL Server hoặc SQLite) sẵn sàng
 using (var scope = app.Services.CreateScope())
 {
     var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DbBootstrap");
@@ -177,11 +191,12 @@ using (var scope = app.Services.CreateScope())
     {
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var passwordHasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher>();
+        logger.LogInformation("Đang khởi tạo CSDL với chế độ DatabaseProvider = {Provider}...", activeDatabaseProvider);
         await DbSeeder.SeedAsync(dbContext, passwordHasher, effectiveWebRoot, logger);
     }
     catch (Exception ex)
     {
-        logger.LogWarning(ex, "Chưa thể khởi tạo tự động SQL Server lúc khởi động. Kiểm tra chuỗi kết nối DefaultConnection trong appsettings.json.");
+        logger.LogWarning(ex, "Chưa thể khởi tạo tự động CSDL ({Provider}) lúc khởi động. Kiểm tra cấu hình chuỗi kết nối trong appsettings.json.", activeDatabaseProvider);
     }
 }
 
@@ -255,40 +270,32 @@ else
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Endpoint kiểm tra sức khỏe hệ thống cho script Local VPS và Docker healthcheck
-app.MapGet("/api/health", () => Results.Ok(ApiResponse<object>.Ok(new
+// Endpoint công khai kiểm tra sức khỏe hệ thống, chế độ CSDL và danh sách IP mạng LAN phục vụ kết nối điện thoại / Cloud
+app.MapGet("/api/health", (HttpContext httpContext, MobileAccessProvider mobileAccess, SelfKeepAliveService keepAlive) =>
 {
-    service = "SmartStudy.API",
-    status = "Healthy",
-    serverTime = DateTime.UtcNow,
-    frontendMounted = frontendPath is not null
-}, "Backend Core đang hoạt động ổn định.")));
+    var isLocalClient = MobileAccessProvider.IsLocalNetworkAddress(httpContext.Connection.RemoteIpAddress);
+    var lanIps = isLocalClient ? mobileAccess.GetAllLanIpAddresses() : Array.Empty<string>();
+    var effectivePort = httpContext.Request.Host.Port ?? mobileAccess.ConfiguredLanPort;
+    var lanUrls = lanIps.Select(ip => $"http://{ip}:{effectivePort}").ToList();
+
+    return Results.Ok(ApiResponse<object>.Ok(new
+    {
+        service = "SmartStudy.API",
+        status = "Healthy",
+        databaseProvider = activeDatabaseProvider,
+        serverTime = DateTime.UtcNow,
+        frontendMounted = frontendPath is not null,
+        keepAliveEnabled = keepAlive.IsActive,
+        lanIps,
+        lanUrls,
+        primaryLanUrl = lanUrls.FirstOrDefault()
+    }, "Backend Core đang hoạt động ổn định."));
+});
 
 app.MapControllers();
 app.MapHub<StudyRoomHub>("/hubs/study-room");
 
 app.Run();
-
-// Kiểm tra Origin có thuộc nhóm tin cậy (cấu hình tĩnh, mạng nội bộ hoặc tên miền đường hầm HTTPS)
-static bool IsTrustedOrigin(string? origin, IReadOnlyCollection<string> configuredOrigins)
-{
-    if (string.IsNullOrWhiteSpace(origin)) return true;
-    if (configuredOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)) return true;
-    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
-
-    var host = uri.Host.ToLowerInvariant();
-    return host == "localhost"
-        || host == "127.0.0.1"
-        || host.StartsWith("192.168.")
-        || host.StartsWith("10.")
-        || host.StartsWith("172.")
-        || host.StartsWith("26.")
-        || host.EndsWith(".trycloudflare.com")
-        || host.EndsWith(".ngrok-free.app")
-        || host.EndsWith(".duckdns.org")
-        || host.EndsWith(".nip.io")
-        || uri.Scheme == Uri.UriSchemeHttps;
-}
 
 // Ánh xạ MIME chuẩn cho ES6 Module, PWA Manifest, SVG và PDF
 static FileExtensionContentTypeProvider CreateStaticContentTypeProvider()

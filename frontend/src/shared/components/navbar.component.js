@@ -127,8 +127,8 @@ export function mountNavbar(containerSelector = '#app-navbar', activePage = 'das
                         <!-- Khu vực gắn nút Cài đặt PWA nếu đủ điều kiện -->
                         <div id="pwa-install-container" class="inline-flex items-center"></div>
 
-                        <!-- Nút "Mở trên Điện thoại (QR HTTPS)" chỉ hiện trên Laptop >= 768px -->
-                        <div data-mobile-qr-slot class="hidden md:inline-flex items-center"></div>
+                        <!-- Nút "Mã QR Kết nối Điện thoại" hiển thị trực tiếp trên Navbar -->
+                        <div data-mobile-qr-slot class="inline-flex items-center"></div>
 
                         <!-- Nút bật/tắt Thông báo Đẩy Hệ điều hành -->
                         ${renderNotificationBellMarkup()}

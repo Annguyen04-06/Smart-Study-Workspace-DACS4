@@ -32,5 +32,22 @@ public class AppDbContext : DbContext, IAppDbContext
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+
+        // Chuẩn hóa kiểu cột đặc thù SQL Server (nvarchar(max), char(1)) sang TEXT khi chạy chế độ SQLite Cloud
+        if (Database.IsSqlite())
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var property in entityType.GetProperties())
+                {
+                    var columnType = property.GetColumnType();
+                    if (string.Equals(columnType, "nvarchar(max)", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(columnType, "char(1)", StringComparison.OrdinalIgnoreCase))
+                    {
+                        property.SetColumnType("TEXT");
+                    }
+                }
+            }
+        }
     }
 }

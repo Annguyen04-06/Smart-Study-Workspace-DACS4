@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,25 +14,78 @@ using SmartStudy.Infrastructure.Storage;
 namespace SmartStudy.Infrastructure;
 
 /// <summary>
-/// Đăng ký toàn bộ dịch vụ tầng Infrastructure: EF Core SQL Server, JWT Identity (kèm SignalR query token),
+/// Đăng ký toàn bộ dịch vụ tầng Infrastructure: EF Core Dual Database Provider (mặc định Microsoft SQL Server,
+/// tự chuyển sang SQLite khi đặt biến môi trường DatabaseProvider=Sqlite trên Cloud), JWT Identity (kèm SignalR query token),
 /// Typed HttpClient sang Python FastAPI và Local File Storage.
 /// </summary>
 public static class DependencyInjection
 {
+    public const string SqlServerProvider = "SqlServer";
+    public const string SqliteProvider = "Sqlite";
+
+    /// <summary>
+    /// Xác định tên Database Provider hiện hành từ cấu hình (mặc định 100% là SqlServer cho môi trường Local).
+    /// </summary>
+    public static string ResolveDatabaseProvider(IConfiguration configuration)
+    {
+        var configured = configuration["DatabaseProvider"]?.Trim();
+        return string.Equals(configured, SqliteProvider, StringComparison.OrdinalIgnoreCase)
+            ? SqliteProvider
+            : SqlServerProvider;
+    }
+
     public static IServiceCollection AddInfrastructureServices(
         this IServiceCollection services,
         IConfiguration configuration,
         string webRootPath)
     {
-        var connectionString = configuration.GetConnectionString("DefaultConnection")
-            ?? throw new InvalidOperationException("Chưa cấu hình chuỗi kết nối 'DefaultConnection' trong appsettings.json.");
+        var dbProvider = ResolveDatabaseProvider(configuration);
 
-        services.AddDbContext<AppDbContext>(options =>
-            options.UseSqlServer(connectionString, sqlOptions =>
+        if (string.Equals(dbProvider, SqliteProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            var rawSqliteConn = configuration.GetConnectionString("SqliteConnection");
+            if (string.IsNullOrWhiteSpace(rawSqliteConn))
             {
-                sqlOptions.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
-                sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
-            }));
+                var defaultConn = configuration.GetConnectionString("DefaultConnection");
+                rawSqliteConn = !string.IsNullOrWhiteSpace(defaultConn)
+                    && defaultConn.Contains("Data Source=", StringComparison.OrdinalIgnoreCase)
+                    && !defaultConn.Contains("Server=", StringComparison.OrdinalIgnoreCase)
+                    ? defaultConn
+                    : "Data Source=smartstudy_cloud.db";
+            }
+
+            // Đảm bảo thư mục chứa tệp cơ sở dữ liệu SQLite tồn tại trước khi kết nối (phục vụ Render/Docker)
+            var sqliteBuilder = new SqliteConnectionStringBuilder(rawSqliteConn);
+            if (!string.IsNullOrWhiteSpace(sqliteBuilder.DataSource)
+                && !string.Equals(sqliteBuilder.DataSource, ":memory:", StringComparison.OrdinalIgnoreCase))
+            {
+                var fullDbPath = Path.GetFullPath(sqliteBuilder.DataSource);
+                var dbDir = Path.GetDirectoryName(fullDbPath);
+                if (!string.IsNullOrWhiteSpace(dbDir))
+                {
+                    Directory.CreateDirectory(dbDir);
+                }
+                sqliteBuilder.DataSource = fullDbPath;
+            }
+
+            services.AddDbContext<AppDbContext>(options =>
+                options.UseSqlite(sqliteBuilder.ConnectionString, sqliteOptions =>
+                {
+                    sqliteOptions.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
+                }));
+        }
+        else
+        {
+            var connectionString = configuration.GetConnectionString("DefaultConnection")
+                ?? throw new InvalidOperationException("Chưa cấu hình chuỗi kết nối 'DefaultConnection' trong appsettings.json.");
+
+            services.AddDbContext<AppDbContext>(options =>
+                options.UseSqlServer(connectionString, sqlOptions =>
+                {
+                    sqlOptions.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
+                    sqlOptions.EnableRetryOnFailure(maxRetryCount: 3, maxRetryDelay: TimeSpan.FromSeconds(5), errorNumbersToAdd: null);
+                }));
+        }
 
         services.AddScoped<IAppDbContext>(provider => provider.GetRequiredService<AppDbContext>());
 
