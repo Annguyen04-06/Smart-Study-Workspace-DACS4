@@ -1,24 +1,108 @@
 /**
  * Smart Study Workspace - Universal Dynamic Origin Configuration.
  * Cấu hình trung tâm của tầng Frontend (API URLs, SignalR Hub, File Storage & Routes).
- * Backend C# All-in-One phục vụ cả giao diện lẫn API trên cổng 5000 VÀ 5500, nên mặc định luôn dùng
- * chính window.location.origin: http://localhost:5500, http://localhost:5000, LAN Wi-Fi (192.168.x.x:5500),
- * Docker Nginx (80/443) và Cloudflare HTTPS Tunnel (https://xxxx.trycloudflare.com) đều cùng origin.
- * Đường dẫn gốc Frontend tính qua import.meta.url để chuyển trang chuẩn xác dù mở Live Server
- * tại thư mục gốc dự án hay bên trong thư mục /frontend.
+ *
+ * Cơ chế tự động phát hiện môi trường thông minh (loại bỏ hoàn toàn lỗi localhost cứng trên điện thoại):
+ * 1. Ưu tiên cao nhất: localStorage.getItem('CUSTOM_API_URL') nếu người dùng chủ động ghi đè URL Cloud Backend.
+ * 2. Môi trường Cloud (HTTPS hoặc tên miền công khai khác mạng nội bộ):
+ *    - Nếu chạy All-in-One trên cùng tên miền HTTPS (Render.com, Cloudflare Tunnel, VPS Caddy) -> dùng chính window.location.origin.
+ *    - Nếu deploy tách rời trên static host (GitHub Pages / Netlify / Vercel) -> dùng DEFAULT_CLOUD_API_URL đã cấu hình.
+ * 3. Môi trường mạng LAN hoặc Local (localhost, 127.0.0.1, 192.168.x.x, 10.x.x.x, 172.x.x.x, 26.x.x.x):
+ *    - Tự động ghép http://${window.location.hostname}:5000 cho API_BASE_URL và /hubs/study-room cho HUB_URL
+ *      để mở từ điện thoại qua cổng 5500 (Live Server / Static Server) hay cổng 5000 (Backend) đều kết nối chuẩn xác.
  */
 
-// Chỉ các Dev Server tĩnh độc lập (VS Code Live Server khi 5500 đã bận, Vite...) mới cần trỏ sang Backend cổng 5000
-const DEV_STATIC_SERVER_PORTS = new Set(['5501', '3000', '5173']);
-const BACKEND_DEV_PORT = '5000';
+export const CUSTOM_API_URL_KEY = 'CUSTOM_API_URL';
+
+// URL Cloud Backend mặc định khi triển khai Frontend tĩnh độc lập trên Hosting riêng (ví dụ https://annguyen04it.id.vn).
+// Để trống ('') nếu dùng chế độ All-in-One cùng tên miền trên Render.com / Subdomain CNAME.
+export const DEFAULT_CLOUD_API_URL = '';
+const BACKEND_LOCAL_PORT = '5000';
+
+/**
+ * Kiểm tra hostname có thuộc mạng Local / LAN nội bộ hay không.
+ */
+export function isLocalOrLanHostname(hostname) {
+    const host = String(hostname || '').trim().toLowerCase();
+    if (!host) {
+        return true;
+    }
+    return host === 'localhost'
+        || host === '127.0.0.1'
+        || host === '::1'
+        || host === '[::1]'
+        || host.startsWith('192.168.')
+        || host.startsWith('10.')
+        || host.startsWith('172.')
+        || host.startsWith('26.')
+        || host.endsWith('.local');
+}
+
+function normalizeOriginUrl(rawUrl) {
+    const cleaned = String(rawUrl || '').trim().replace(/\/+$/, '');
+    if (!cleaned || !/^https?:\/\/[^/\s]+/i.test(cleaned)) {
+        return '';
+    }
+    return cleaned.replace(/\/api$/i, '');
+}
+
+export function getCustomApiUrl() {
+    try {
+        return normalizeOriginUrl(globalThis.localStorage?.getItem(CUSTOM_API_URL_KEY));
+    } catch {
+        return '';
+    }
+}
+
+export function setCustomApiUrl(url) {
+    try {
+        const normalized = normalizeOriginUrl(url);
+        if (normalized) {
+            globalThis.localStorage?.setItem(CUSTOM_API_URL_KEY, normalized);
+        } else {
+            globalThis.localStorage?.removeItem(CUSTOM_API_URL_KEY);
+        }
+        return normalized;
+    } catch {
+        return '';
+    }
+}
 
 const resolveBackendBaseOrigin = () => {
-    const { protocol, hostname, port, origin } = globalThis.location;
-    if (DEV_STATIC_SERVER_PORTS.has(port)) {
-        return `${protocol}//${hostname}:${BACKEND_DEV_PORT}`;
+    // 0. Cho phép liên kết nhanh Cloud Backend qua tham số ?api=https://... trên trình duyệt / điện thoại
+    try {
+        const searchParams = new URLSearchParams(globalThis.location?.search || '');
+        const queryApiUrl = normalizeOriginUrl(searchParams.get('api'));
+        if (queryApiUrl) {
+            setCustomApiUrl(queryApiUrl);
+            return queryApiUrl;
+        }
+    } catch {
+        // Bỏ qua nếu môi trường thực thi không có location.search
     }
-    // Cổng 5000/5500 của Backend All-in-One, Docker Nginx hoặc HTTPS Tunnel: dùng chính origin hiện tại
-    return origin;
+
+    // 1. Ghi đè nhanh qua localStorage.getItem('CUSTOM_API_URL')
+    const customOverride = getCustomApiUrl();
+    if (customOverride) {
+        return customOverride;
+    }
+
+    const { protocol, hostname, origin } = globalThis.location;
+    const lowerHost = String(hostname || '').toLowerCase();
+
+    // 2. Môi trường Cloud (HTTPS hoặc tên miền công khai như annguyen04it.id.vn / onrender.com)
+    if (protocol === 'https:' || !isLocalOrLanHostname(lowerHost)) {
+        const configuredCloudOrigin = normalizeOriginUrl(DEFAULT_CLOUD_API_URL);
+        if (configuredCloudOrigin && origin !== configuredCloudOrigin) {
+            return configuredCloudOrigin;
+        }
+        return configuredCloudOrigin && protocol === 'file:'
+            ? configuredCloudOrigin
+            : origin;
+    }
+
+    // 3. Môi trường Local hoặc mạng LAN (localhost, 127.0.0.1, 192.168.x.x, 10.x.x.x, 172.x.x.x)
+    return `http://${hostname}:${BACKEND_LOCAL_PORT}`;
 };
 
 export const BASE_ORIGIN = resolveBackendBaseOrigin();

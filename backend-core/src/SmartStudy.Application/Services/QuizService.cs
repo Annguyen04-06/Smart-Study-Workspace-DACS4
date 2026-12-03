@@ -74,30 +74,48 @@ public class QuizService : IQuizService
     {
         await _roomService.EnsureUserIsRoomMemberAsync(roomId, currentUserId, isAdmin, cancellationToken);
 
-        return await _context.Quizzes
+        var quizRows = await _context.Quizzes
             .AsNoTracking()
             .Where(q => q.RoomId == roomId)
             .OrderByDescending(q => q.CreatedAt)
-            .Select(q => new QuizSummaryDto
+            .Select(q => new
             {
-                Id = q.Id,
-                RoomId = q.RoomId,
-                MaterialId = q.MaterialId,
+                q.Id,
+                q.RoomId,
+                q.MaterialId,
                 MaterialTitle = q.Material.Title,
-                CreatedById = q.CreatedById,
+                q.CreatedById,
                 CreatedByName = q.CreatedBy.FullName,
-                Title = q.Title,
-                QuestionCount = q.QuestionCount,
-                DurationMinutes = q.DurationMinutes,
+                q.Title,
+                q.QuestionCount,
+                q.DurationMinutes,
                 Difficulty = q.Difficulty.ToString(),
                 AttemptCount = q.Attempts.Count,
-                MyBestScore = q.Attempts
+                MyScores = q.Attempts
                     .Where(a => a.UserId == currentUserId)
-                    .Select(a => (decimal?)a.Score)
-                    .Max(),
-                CreatedAt = q.CreatedAt
+                    .Select(a => a.Score)
+                    .ToList(),
+                q.CreatedAt
             })
             .ToListAsync(cancellationToken);
+
+        // Tính điểm cao nhất trên bộ nhớ C# để tương thích 100% giữa SQL Server và SQLite (SQLite không hỗ trợ MAX trên decimal)
+        return quizRows.Select(q => new QuizSummaryDto
+        {
+            Id = q.Id,
+            RoomId = q.RoomId,
+            MaterialId = q.MaterialId,
+            MaterialTitle = q.MaterialTitle,
+            CreatedById = q.CreatedById,
+            CreatedByName = q.CreatedByName,
+            Title = q.Title,
+            QuestionCount = q.QuestionCount,
+            DurationMinutes = q.DurationMinutes,
+            Difficulty = q.Difficulty,
+            AttemptCount = q.AttemptCount,
+            MyBestScore = q.MyScores.Count > 0 ? q.MyScores.Max() : null,
+            CreatedAt = q.CreatedAt
+        }).ToList();
     }
 
     public async Task<QuizTakeDto> GetQuizForTakingAsync(

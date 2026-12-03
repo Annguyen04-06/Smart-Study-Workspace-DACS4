@@ -13,7 +13,8 @@ import { httpClient } from '../../core/http/httpClient.js';
 import { offlineDb } from '../../core/storage/offlineDb.service.js';
 import { toast } from './toast.component.js';
 
-const HEALTH_POLL_INTERVAL_MS = 25_000;
+const HEALTH_POLL_ONLINE_MS = 25_000;
+const HEALTH_POLL_OFFLINE_MS = 10_000;
 const HEALTH_TIMEOUT_MS = 4_000;
 const BANNER_ID = 'ssw-offline-study-banner';
 
@@ -25,7 +26,10 @@ const listeners = new Set();
 function resolveOnlineLabel() {
     const host = window.location.hostname.toLowerCase();
     const isLocal = host === 'localhost' || host === '127.0.0.1';
-    return isLocal ? 'Online • Connected' : 'Online • VPS Connected';
+    if (window.location.protocol === 'https:') {
+        return 'Online • Cloud 24/7';
+    }
+    return isLocal ? 'Online • Local' : 'Online • LAN Connected';
 }
 
 function renderStatusBadgeMarkup(online) {
@@ -73,7 +77,7 @@ function syncOfflineBanner(online) {
         <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-2">
             <span class="inline-flex h-2 w-2 rounded-full bg-amber-500 animate-pulse"></span>
             <span>
-                <strong>Bạn đang ở chế độ Ngoại tuyến</strong> — Vẫn có thể ôn tập Flashcards 3D, xem lại Lời giải Quiz, Sổ tay Ghi chú và Tóm tắt bài giảng đã lưu.
+                <strong>Đang ở Chế độ Ngoại tuyến</strong> — Bạn vẫn có thể xem lại tin nhắn, đọc tóm tắt bài giảng, lật thẻ 3D Flashcards và luyện đề Quiz đã tải.
             </span>
             <button type="button" data-action="retry-server-health"
                 class="rounded-lg border border-amber-400/70 bg-white/80 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 dark:text-amber-200 hover:bg-white transition">
@@ -113,6 +117,20 @@ async function flushQueuedOfflineMutations() {
     }
 }
 
+function scheduleNextHealthPoll() {
+    if (pollTimerId) {
+        clearTimeout(pollTimerId);
+        pollTimerId = null;
+    }
+    const delay = isServerOnline ? HEALTH_POLL_ONLINE_MS : HEALTH_POLL_OFFLINE_MS;
+    pollTimerId = window.setTimeout(async () => {
+        if (document.visibilityState === 'visible') {
+            await checkServerHealthNow();
+        }
+        scheduleNextHealthPoll();
+    }, delay);
+}
+
 function setOnlineStatus(nextOnline) {
     const changed = isServerOnline !== nextOnline;
     isServerOnline = nextOnline;
@@ -121,6 +139,7 @@ function setOnlineStatus(nextOnline) {
     syncOfflineBanner(nextOnline);
 
     if (changed) {
+        scheduleNextHealthPoll();
         listeners.forEach((cb) => {
             try {
                 cb(nextOnline);
@@ -188,6 +207,15 @@ export function initServerHealthMonitor() {
     window.addEventListener('offline', () => {
         setOnlineStatus(false);
     });
+    // Nhận tín hiệu mất/có mạng tức thì từ HttpClient (không phải chờ hết chu kỳ poll)
+    window.addEventListener('ssw:network-status', (event) => {
+        const nextOnline = Boolean(event?.detail?.online);
+        if (!nextOnline) {
+            setOnlineStatus(false);
+        } else if (!isServerOnline) {
+            setOnlineStatus(true);
+        }
+    });
 
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
@@ -200,18 +228,13 @@ export function initServerHealthMonitor() {
         if (online) {
             flushQueuedOfflineMutations();
         }
+        scheduleNextHealthPoll();
     });
-
-    pollTimerId = window.setInterval(() => {
-        if (document.visibilityState === 'visible') {
-            checkServerHealthNow();
-        }
-    }, HEALTH_POLL_INTERVAL_MS);
 }
 
 export function stopServerHealthMonitor() {
     if (pollTimerId) {
-        clearInterval(pollTimerId);
+        clearTimeout(pollTimerId);
         pollTimerId = null;
     }
 }

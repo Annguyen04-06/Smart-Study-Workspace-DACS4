@@ -1,0 +1,26 @@
+# Docker build context exclusions for Smart Study Workspace Cloud Image
+.git
+.vs
+.vscode
+**/bin/
+**/obj/
+**/.venv/
+**/venv/
+**/__pycache__/
+**/.pytest_cache/
+**/TestResults/
+release-package/
+docs/
+database/
+scripts/
+deploy/
+*.docx
+*.pptx
+*.md
+.env
+.env.*
+ai-service/.env
+ai-service/.env.*
+**/appsettings.Local.json
+backend-core/src/SmartStudy.API/wwwroot/uploads/materials/*
+backend-core/src/SmartStudy.API/wwwroot/uploads/avatars/*

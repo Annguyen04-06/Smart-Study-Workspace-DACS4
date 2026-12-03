@@ -25,7 +25,13 @@ public static class DbSeeder
         string webRootPath,
         ILogger logger)
     {
-        if (context.Database.GetMigrations().Any())
+        if (context.Database.IsSqlite())
+        {
+            await context.Database.EnsureCreatedAsync();
+            // Bật WAL mode và khóa ngoại trên SQLite để tối ưu truy cập đồng thời trên Cloud 24/7
+            await context.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
+        }
+        else if (context.Database.GetMigrations().Any())
         {
             await context.Database.MigrateAsync();
         }
@@ -886,7 +892,8 @@ public static class DbSeeder
 
     private static async Task EnsureSchemaUpgradesOnSqlServerAsync(AppDbContext context)
     {
-        if (!context.Database.IsRelational())
+        // Chỉ chạy câu lệnh nâng cấp lược đồ T-SQL khi đang kết nối Microsoft SQL Server (bỏ qua trên SQLite/InMemory)
+        if (!context.Database.IsSqlServer())
         {
             return;
         }

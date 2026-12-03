@@ -91,24 +91,31 @@ function renderLinkRow(label, url, accentClass) {
 }
 
 /**
- * @param {{ targetUrl: string, isHttps: boolean, lanUrl: string|null, updatedAtLabel: string }} model
+ * @param {{ targetUrl: string, isHttps: boolean, lanUrl: string|null, extraLanUrls?: string[], databaseProvider?: string|null, updatedAtLabel: string }} model
  */
-export function renderMobileQrContent({ targetUrl, isHttps, lanUrl, updatedAtLabel }) {
-    const secondaryLanRow = isHttps && lanUrl
-        ? renderLinkRow('Dự phòng: cùng mạng Wi-Fi (HTTP)', lanUrl, 'text-emerald-600 dark:text-emerald-400')
+export function renderMobileQrContent({ targetUrl, isHttps, lanUrl, extraLanUrls = [], databaseProvider = null, updatedAtLabel }) {
+    const secondaryLanRow = lanUrl
+        ? renderLinkRow(isHttps ? 'Dự phòng: cùng mạng Wi-Fi (HTTP)' : 'IP mạng LAN khác', lanUrl, 'text-emerald-600 dark:text-emerald-400')
+        : '';
+    const extraLanRows = Array.isArray(extraLanUrls) && extraLanUrls.length > 0
+        ? extraLanUrls.map((u) => renderLinkRow('Địa chỉ LAN bổ sung', u, 'text-slate-600 dark:text-slate-300')).join('')
+        : '';
+    const dbChip = databaseProvider
+        ? `<span class="inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">DB: ${escapeHtml(databaseProvider)}</span>`
         : '';
     const guide = isHttps
         ? 'Quét bằng Camera iPhone/Android → mở link → bấm <b>Tải App</b> (Android) hoặc <b>Chia sẻ → Thêm vào MH chính</b> (iPhone).'
-        : 'Điện thoại phải dùng chung Wi-Fi với máy tính. Muốn cài App 1 chạm, hãy chạy <b>run-local-vps.bat</b> để bật đường hầm HTTPS.';
+        : 'Mở Camera điện thoại (cùng Wi-Fi với máy tính) và quét mã QR để vào thẳng Smart Study Workspace. Đã mở sẵn cổng 5000 &amp; CORS không cần cấu hình thêm.';
 
     return `
         <div class="space-y-4">
-            <div class="flex justify-center">${renderStatusBadge(isHttps)}</div>
+            <div class="flex flex-wrap items-center justify-center gap-2">${renderStatusBadge(isHttps)}${dbChip}</div>
             <div class="mx-auto w-64 max-w-full rounded-2xl bg-white p-3 shadow-lg ring-1 ring-slate-200">
                 <div data-mobile-qr-code class="aspect-square w-full [&>svg]:h-full [&>svg]:w-full"></div>
             </div>
-            ${renderLinkRow(isHttps ? 'Đường dẫn HTTPS (Cloudflare Tunnel)' : 'Đường dẫn mạng LAN', targetUrl, 'text-indigo-600 dark:text-indigo-300')}
+            ${renderLinkRow(isHttps ? 'Đường dẫn HTTPS (VPS / Cloud)' : 'Đường dẫn mạng nội bộ (Local Dev)', targetUrl, 'text-indigo-600 dark:text-indigo-300')}
             ${secondaryLanRow}
+            ${extraLanRows}
             <p class="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">${guide}</p>
             <div class="flex items-center justify-between text-[10px] text-slate-400">
                 <span>${escapeHtml(updatedAtLabel)}</span>

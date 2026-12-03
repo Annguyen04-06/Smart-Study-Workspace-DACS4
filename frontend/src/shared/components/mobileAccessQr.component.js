@@ -84,19 +84,41 @@ async function loadAndRenderModalContent() {
     body.innerHTML = renderMobileQrLoading();
 
     try {
-        const info = await mobileAccessApi.getMobileAccess();
-        const baseUrl = info?.publicHttpsUrl || info?.lanUrl;
+        const [infoResult, healthResult] = await Promise.allSettled([
+            mobileAccessApi.getMobileAccess(),
+            mobileAccessApi.getHealthInfo()
+        ]);
+
+        const info = infoResult.status === 'fulfilled' ? infoResult.value : null;
+        const health = healthResult.status === 'fulfilled' ? healthResult.value : null;
+
+        const isCurrentCloudHttps = window.location.protocol === 'https:';
+        const primaryHttpsUrl = info?.publicHttpsUrl || (isCurrentCloudHttps ? window.location.origin : null);
+        const primaryLanUrl = health?.primaryLanUrl || info?.lanUrl || null;
+        const allLanUrls = Array.isArray(health?.lanUrls) && health.lanUrls.length > 0
+            ? health.lanUrls
+            : (primaryLanUrl ? [primaryLanUrl] : []);
+
+        const baseUrl = primaryHttpsUrl || primaryLanUrl;
         if (!baseUrl) {
-            body.innerHTML = renderMobileQrError('Chưa có đường hầm HTTPS và không xác định được IP mạng LAN của máy chủ. Hãy chạy run-local-vps.bat.');
+            body.innerHTML = renderMobileQrError('Chưa cấu hình tên miền HTTPS của VPS/Cloud và không tìm thấy IP mạng LAN khả dụng.');
             return;
         }
 
         const targetUrl = buildDeepLink(baseUrl);
+        const extraLanDeepLinks = allLanUrls
+            .map((url) => buildDeepLink(url))
+            .filter((url) => url !== targetUrl);
+
         body.innerHTML = renderMobileQrContent({
             targetUrl,
-            isHttps: Boolean(info.publicHttpsUrl),
-            lanUrl: info.publicHttpsUrl && info.lanUrl ? buildDeepLink(info.lanUrl) : null,
-            updatedAtLabel: formatUpdatedAt(info)
+            isHttps: Boolean(primaryHttpsUrl),
+            lanUrl: extraLanDeepLinks[0] || null,
+            extraLanUrls: extraLanDeepLinks.slice(1),
+            databaseProvider: health?.databaseProvider || null,
+            updatedAtLabel: isCurrentCloudHttps && !info?.publicHttpsUrl
+                ? 'Đang chạy Cloud HTTPS 24/7'
+                : formatUpdatedAt(info)
         });
 
         const qrContainer = body.querySelector('[data-mobile-qr-code]');

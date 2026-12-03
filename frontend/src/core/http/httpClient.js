@@ -1,10 +1,18 @@
 /**
  * Lớp HttpClient tập trung cho toàn bộ cuộc gọi REST API tới .NET 8 Backend Core.
- * Tự động gắn Header Authorization Bearer JWT, bóc tách cấu trúc ApiResponse và xử lý lỗi 401/403.
+ * - Tự động gắn Header Authorization Bearer JWT và bóc tách chuẩn ApiResponse camelCase.
+ * - Tích hợp Offline-First thông minh qua offlineStore.js: tự động lưu đệm mọi dữ liệu học tập (Phòng học,
+ *   Tin nhắn + @bot, Tài liệu & Tóm tắt AI, Đề Quiz, Bộ thẻ 3D Flashcards) và chuyển sang đọc từ bộ nhớ cục bộ
+ *   ngay khi máy chủ tắt hoặc điện thoại mất mạng (không bao giờ gây trắng trang hay lỗi đỏ).
  */
 
 import { APP_CONFIG, ROUTES, STORAGE_KEYS } from '../config/app.config.js';
 import { appStore } from '../state/appStore.js';
+import { offlineStore } from '../storage/offlineStore.js';
+
+const DEFAULT_GET_TIMEOUT_MS = 12_000;
+const DEFAULT_MUTATION_TIMEOUT_MS = 120_000;
+const GATEWAY_DOWN_STATUSES = new Set([502, 503, 504]);
 
 export class ApiError extends Error {
     constructor(message, statusCode = 400, errors = []) {
@@ -13,6 +21,13 @@ export class ApiError extends Error {
         this.statusCode = statusCode;
         this.errors = errors;
     }
+}
+
+function notifyNetworkStatus(online, fromCache = false) {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('ssw:network-status', {
+        detail: { online, fromCache }
+    }));
 }
 
 class HttpClient {
@@ -74,7 +89,15 @@ class HttpClient {
         return url.toString();
     }
 
+    async _tryOfflineFallback(url, method) {
+        if (method !== 'GET' || !offlineStore.isCacheableUrl(url)) {
+            return null;
+        }
+        return offlineStore.getApiResponse(url);
+    }
+
     async _send(url, options) {
+        const method = String(options.method || 'GET').toUpperCase();
         const headers = new Headers(options.headers || {});
         const token = localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
 
@@ -82,17 +105,42 @@ class HttpClient {
             headers.set('Authorization', `Bearer ${token}`);
         }
 
+        const timeoutMs = method === 'GET' ? DEFAULT_GET_TIMEOUT_MS : DEFAULT_MUTATION_TIMEOUT_MS;
+        const controller = new AbortController();
+        const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+
         let response;
         try {
             response = await fetch(url, {
                 ...options,
-                headers
+                headers,
+                signal: controller.signal
             });
         } catch {
+            globalThis.clearTimeout(timeoutId);
+            notifyNetworkStatus(false, true);
+
+            // Chuyển sang đọc bản sao JSON từ bộ nhớ cục bộ (Offline-First) thay vì ném lỗi làm vỡ trang
+            const cachedPayload = await this._tryOfflineFallback(url, method);
+            if (cachedPayload) {
+                return cachedPayload;
+            }
+
             throw new ApiError(
-                `Không thể kết nối tới máy chủ Backend Core (${APP_CONFIG.FILE_BASE_URL}). Vui lòng kiểm tra dịch vụ đang chạy.`,
+                `Đang ở Chế độ Ngoại tuyến (${APP_CONFIG.FILE_BASE_URL} chưa phản hồi). Dữ liệu mục này chưa được tải trước đó.`,
                 0
             );
+        } finally {
+            globalThis.clearTimeout(timeoutId);
+        }
+
+        // Nếu máy chủ Reverse Proxy báo 502/503/504 khi tắt server -> cũng thử đọc dữ liệu Offline
+        if (GATEWAY_DOWN_STATUSES.has(response.status)) {
+            notifyNetworkStatus(false, true);
+            const cachedPayload = await this._tryOfflineFallback(url, method);
+            if (cachedPayload) {
+                return cachedPayload;
+            }
         }
 
         let payload = null;
@@ -116,6 +164,13 @@ class HttpClient {
             const errMessage = payload?.message || `Yêu cầu thất bại (HTTP ${response.status}).`;
             const errList = Array.isArray(payload?.errors) ? payload.errors : [];
             throw new ApiError(errMessage, response.status, errList);
+        }
+
+        notifyNetworkStatus(true, false);
+
+        // Tự động sao lưu JSON học thuật sau mỗi yêu cầu GET thành công
+        if (method === 'GET' && payload && offlineStore.isCacheableUrl(url)) {
+            offlineStore.saveApiResponse(url, payload).catch(() => {});
         }
 
         return payload;

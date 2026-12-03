@@ -1,25 +1,38 @@
 /**
- * Smart Study Workspace - Progressive Web App Service Worker (OTA Auto-Sync Engine v4)
+ * Smart Study Workspace - Progressive Web App Service Worker (Offline-First & OTA Auto-Sync v6)
  * Chiến lược:
- * - API REST (/api/...), SignalR (/hubs/...), file tải lên (/uploads/...), Swagger và version.json:
- *   Network-Only tuyệt đối (không bao giờ lưu cache dữ liệu động hay mã phiên bản).
+ * - API REST (/api/...), SignalR (/hubs/...), Swagger và version.json:
+ *   Network-Only tại tầng SW để lớp HttpClient + offlineStore.js tự xử lý bộ đệm JSON theo từng tài khoản.
  * - Tài nguyên giao diện cùng origin (HTML, JS, CSS, ảnh, icons):
- *   Network-First with Cache Fallback (dùng cache: 'no-store' khi hỏi server để luôn lấy bản mới nhất;
- *   chỉ dùng Cache khi thật sự mất mạng).
- * - Lắng nghe message FORCE_SYNC_UPDATE từ otaUpdater.service.js để xóa sạch toàn bộ cache ngay lập tức.
+ *   Network-First with Cache Fallback (an toàn tuyệt đối cho navigation request mode='navigate';
+ *   tự chuyển sang bản đệm khi mất mạng, timeout hoặc gặp 502/503/530 từ proxy/tunnel).
+ * - Thư viện CDN cốt lõi (Tailwind, KaTeX, Highlight.js, SignalR, Chart.js, Google Fonts):
+ *   Stale-While-Revalidate trong cache riêng để khi tải lại trang lúc mất mạng giao diện vẫn nguyên vẹn.
  */
 
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v6';
 const CACHE_NAME = `smartstudy-cache-${CACHE_VERSION}`;
-const NETWORK_TIMEOUT_MS = 4500;
+const CDN_CACHE_NAME = `smartstudy-cdn-${CACHE_VERSION}`;
+const NETWORK_TIMEOUT_MS = 4000;
 
-const NETWORK_ONLY_PATH_SEGMENTS = ['/api/', '/hubs/', '/uploads/', '/swagger', '/version.json'];
+const NETWORK_ONLY_PATH_SEGMENTS = ['/api/', '/hubs/', '/swagger', '/version.json'];
+const CACHEABLE_CDN_HOSTS = new Set([
+    'cdn.tailwindcss.com',
+    'cdn.jsdelivr.net',
+    'cdnjs.cloudflare.com',
+    'fonts.googleapis.com',
+    'fonts.gstatic.com'
+]);
 
 const STATIC_ASSETS = [
     './',
     './index.html',
     './offline.html',
     './manifest.webmanifest',
+    './pages/auth/login.html',
+    './pages/student/dashboard.html',
+    './pages/student/workspace.html',
+    './pages/student/profile.html',
     './src/assets/icons/icon.svg',
     './src/assets/icons/favicon.png',
     './src/assets/icons/apple-touch-icon.png',
@@ -31,14 +44,21 @@ const STATIC_ASSETS = [
     './src/assets/styles/mobile-native.css',
     './src/core/config/app.config.js',
     './src/core/http/httpClient.js',
+    './src/core/realtime/signalrClient.js',
+    './src/core/state/appStore.js',
+    './src/core/guards/routeGuard.js',
     './src/core/sync/otaUpdater.service.js',
     './src/core/storage/offlineDb.service.js',
+    './src/core/storage/offlineStore.js',
     './src/shared/utils/dom.utils.js',
     './src/shared/utils/spotlight.utils.js',
     './src/shared/utils/touchGesture.utils.js',
     './src/shared/components/toast.component.js',
     './src/shared/components/navbar.component.js',
     './src/shared/components/serverHealth.component.js',
+    './src/shared/components/mobileAccess.api.js',
+    './src/shared/components/mobileAccessQr.component.js',
+    './src/shared/components/mobileAccessQr.view.js',
     './src/shared/components/notification.service.js',
     './src/shared/components/bottomSheet.component.js',
     './src/shared/components/pwaInstallGuide.view.js',
@@ -49,29 +69,22 @@ const STATIC_ASSETS = [
 const OFFLINE_PAGE_URL = new URL('./offline.html', self.registration.scope).href;
 
 self.addEventListener('install', (event) => {
-    event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(STATIC_ASSETS).catch((err) => {
-                console.warn('[PWA SW] Không nạp được một số asset vào cache ban đầu:', err);
-            }))
-            .then(() => self.skipWaiting())
-    );
+    event.waitUntil((async () => {
+        const cache = await caches.open(CACHE_NAME);
+        await Promise.allSettled(STATIC_ASSETS.map((asset) => cache.add(asset)));
+        await self.skipWaiting();
+    })());
 });
 
-// Các phiên bản Service Worker cũ chưa có OTA Auto-Sync (v1 còn dùng Stale-While-Revalidate => App kẹt giao diện cũ)
-const LEGACY_PRE_OTA_CACHES = new Set(['smartstudy-cache-v1', 'smartstudy-cache-v2', 'smartstudy-cache-v3']);
+const LEGACY_PRE_OTA_CACHES = new Set(['smartstudy-cache-v1', 'smartstudy-cache-v2', 'smartstudy-cache-v3', 'smartstudy-cache-v4']);
 
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
-        const staleCacheNames = (await caches.keys()).filter((name) => name !== CACHE_NAME);
-        await Promise.all(staleCacheNames.map((name) => {
-            console.log('[PWA SW] Xóa sạch cache phiên bản cũ:', name);
-            return caches.delete(name);
-        }));
+        const activeCaches = new Set([CACHE_NAME, CDN_CACHE_NAME]);
+        const staleCacheNames = (await caches.keys()).filter((name) => !activeCaches.has(name));
+        await Promise.all(staleCacheNames.map((name) => caches.delete(name)));
         await self.clients.claim();
 
-        // Nâng cấp từ SW đời cũ: trang đang mở vẫn là giao diện cũ và không có OTA để tự làm mới
-        // => buộc các cửa sổ App tải lại 1 lần để nhận ngay bản mới nhất (chỉ xảy ra một lần duy nhất)
         if (staleCacheNames.some((name) => LEGACY_PRE_OTA_CACHES.has(name))) {
             const windowClients = await self.clients.matchAll({ type: 'window' });
             await Promise.all(windowClients.map((client) => client.navigate(client.url).catch(() => null)));
@@ -79,7 +92,6 @@ self.addEventListener('activate', (event) => {
     })());
 });
 
-// Lắng nghe lệnh đồng bộ cưỡng bức từ OTA Auto-Sync Client
 self.addEventListener('message', (event) => {
     const data = event.data;
     if (!data || typeof data !== 'object') {
@@ -110,25 +122,57 @@ function isNetworkOnlyRequest(url) {
     return NETWORK_ONLY_PATH_SEGMENTS.some((segment) => url.pathname.includes(segment));
 }
 
-function saveToCache(request, response) {
-    if (response && response.status === 200 && response.type === 'basic') {
+function saveToCache(cacheName, cacheKeyRequest, response) {
+    if (response && (response.status === 200 || response.type === 'opaque')) {
         const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        caches.open(cacheName).then((cache) => cache.put(cacheKeyRequest, copy)).catch(() => {});
     }
     return response;
 }
 
+async function findCachedAsset(request, isNavigation) {
+    const exactMatch = await caches.match(request);
+    if (exactMatch) {
+        return exactMatch;
+    }
+    if (isNavigation) {
+        const cleanUrl = new URL(request.url);
+        cleanUrl.search = '';
+        const noSearchMatch = await caches.match(cleanUrl.href, { ignoreSearch: true });
+        if (noSearchMatch) {
+            return noSearchMatch;
+        }
+        if (cleanUrl.pathname === '/' || cleanUrl.pathname.endsWith('/')) {
+            const indexMatch = await caches.match(new URL('./index.html', self.registration.scope).href);
+            if (indexMatch) {
+                return indexMatch;
+            }
+        }
+    }
+    return null;
+}
+
 /**
- * Network-First with Cache Fallback:
- * - Có mạng: fetch thẳng server với cache: 'no-store' để bỏ qua HTTP cache cũ, lưu bản mới nhất vào SW cache.
- * - Mất mạng / quá thời gian chờ: dùng bản đã lưu trong cache; điều hướng trang chưa có cache -> offline.html.
+ * Network-First with Cache Fallback an toàn chuẩn Fetch Spec:
+ * - Với điều hướng trang (mode === 'navigate'), tạo Request mới từ request.url (không copy mode='navigate' để tránh TypeError trên Chrome).
+ * - Nếu gặp lỗi mạng, timeout hoặc HTTP 5xx (502/503/530) -> trả ngay bản HTML/JS đã lưu trong Cache để Offline-First hoạt động!
  */
 async function networkFirst(request, { isNavigation }) {
-    const freshRequest = new Request(request, { cache: 'no-store' });
-    const networkPromise = fetch(freshRequest).then((response) => saveToCache(request, response));
-    networkPromise.catch(() => {});
+    const cachedResponse = await findCachedAsset(request, isNavigation);
 
-    const cachedResponse = await caches.match(request);
+    const freshRequest = isNavigation
+        ? new Request(request.url, { cache: 'no-store', credentials: 'same-origin' })
+        : new Request(request.url, { cache: 'no-store', credentials: request.credentials });
+
+    const cacheKey = isNavigation ? new URL(request.url).pathname : request;
+
+    const networkPromise = fetch(freshRequest).then((response) => {
+        if (!response.ok && response.status >= 500) {
+            throw new Error(`Upstream HTTP ${response.status}`);
+        }
+        return saveToCache(CACHE_NAME, cacheKey, response);
+    });
+    networkPromise.catch(() => {});
 
     try {
         if (!cachedResponse) {
@@ -152,26 +196,40 @@ async function networkFirst(request, { isNavigation }) {
     }
 }
 
+/**
+ * Stale-While-Revalidate cho các thư viện CDN giao diện (Tailwind, KaTeX, Highlight.js, SignalR).
+ */
+async function staleWhileRevalidateCdn(request) {
+    const cached = await caches.match(request);
+    const networkPromise = fetch(request)
+        .then((response) => saveToCache(CDN_CACHE_NAME, request, response))
+        .catch(() => null);
+
+    if (cached) {
+        return cached;
+    }
+    const fresh = await networkPromise;
+    return fresh || Response.error();
+}
+
 self.addEventListener('fetch', (event) => {
     const { request } = event;
-
-    // 1. Không can thiệp các request thay đổi dữ liệu (POST, PUT, PATCH, DELETE)
     if (request.method !== 'GET') {
         return;
     }
 
     const url = new URL(request.url);
 
-    // 2. Tài nguyên CDN bên ngoài (Tailwind, KaTeX, SignalR, Chart.js...) để trình duyệt tự xử lý
     if (url.origin !== self.location.origin) {
+        if (CACHEABLE_CDN_HOSTS.has(url.hostname)) {
+            event.respondWith(staleWhileRevalidateCdn(request));
+        }
         return;
     }
 
-    // 3. Network-Only: API, SignalR Hub, file PDF/Avatar tải lên, Swagger, version.json
     if (isNetworkOnlyRequest(url)) {
         return;
     }
 
-    // 4. HTML, JS, CSS, ảnh cục bộ: Network-First with Cache Fallback
     event.respondWith(networkFirst(request, { isNavigation: request.mode === 'navigate' }));
 });

@@ -1,0 +1,30 @@
+# =============================================================================
+# Smart Study Workspace — LiteSpeed / Apache Configuration (OnePanel Hosting)
+# Dành cho triển khai tầng Frontend PWA trên Shared Hosting (annguyen04it.id.vn)
+# =============================================================================
+
+DirectoryIndex index.html
+
+# 1. Tự động chuyển hướng HTTP sang HTTPS (bắt buộc cho PWA & Service Worker)
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+
+# 2. Khai báo chuẩn MIME Type cho ES6 Modules & Web App Manifest
+<IfModule mod_mime.c>
+    AddType application/javascript .js .mjs
+    AddType application/manifest+json .webmanifest
+    AddType application/json .json
+    AddCharset UTF-8 .html .css .js .mjs .json .webmanifest
+</IfModule>
+
+# 3. Chống cache cứng cho Service Worker, Manifest và Cấu hình định tuyến API
+<IfModule mod_headers.c>
+    <FilesMatch "^(sw\.js|manifest\.webmanifest|version\.json|app\.config\.js)$">
+        Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+        Header set Pragma "no-cache"
+    </FilesMatch>
+</IfModule>
