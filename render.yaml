@@ -1,42 +1,18 @@
 # =============================================================================
 # Smart Study Workspace — Render.com 1-Click Blueprint (Chạy Miễn phí 24/7)
+# Region: oregon (US West) — Tương thích 100% Google Gemini API (không bị giới hạn
+# vùng địa lý châu Á) và nằm sát cụm Google Cloud us-west1 cho TTFT < 0.8s.
 # Kiến trúc Co-located Loopback (0.1ms):
-#   - smartstudy-web chạy đồng thời ASP.NET Core 8 + SignalR + Frontend PWA + SQLite
-#     VÀ Python FastAPI Gemini AI ngay trên 127.0.0.1:8000 (không trễ mạng chéo,
-#     không bị proxy đệm luồng SSE Streaming @bot, không ngủ riêng lẻ).
+#   - smartstudy-api chạy đồng thời ASP.NET Core 8 + SignalR + Frontend PWA + SQLite
+#     VÀ Python FastAPI Gemini AI ngay trên 127.0.0.1:8000.
 # =============================================================================
 
 services:
-  # ---------------------------------------------------------------------------
-  # 1. Tầng AI Microservice độc lập (giữ tương thích Blueprint hiện hữu)
-  # ---------------------------------------------------------------------------
   - type: web
-    name: smartstudy-ai
+    name: smartstudy-api
     runtime: docker
     plan: free
-    region: singapore
-    dockerfilePath: ./ai-service/Dockerfile
-    dockerContext: ./ai-service
-    healthCheckPath: /api/v1/health
-    autoDeploy: true
-    envVars:
-      - key: APP_ENV
-        value: production
-      - key: GEMINI_MODEL_NAME
-        value: gemini-3.5-flash-lite
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: INTERNAL_API_KEY
-        generateValue: true
-
-  # ---------------------------------------------------------------------------
-  # 2. Tầng All-in-One (.NET 8 + SignalR + Python AI 127.0.0.1:8000 + SQLite + PWA)
-  # ---------------------------------------------------------------------------
-  - type: web
-    name: smartstudy-web
-    runtime: docker
-    plan: free
-    region: singapore
+    region: oregon
     dockerfilePath: ./Dockerfile.cloud
     dockerContext: .
     healthCheckPath: /api/health

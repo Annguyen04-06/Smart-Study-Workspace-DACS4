@@ -16,7 +16,7 @@ export const CUSTOM_API_URL_KEY = 'CUSTOM_API_URL';
 
 // URL Cloud Backend mặc định khi triển khai Frontend tĩnh độc lập trên Hosting riêng (ví dụ https://annguyen04it.id.vn).
 // Để trống ('') nếu dùng chế độ All-in-One cùng tên miền trên Render.com / Subdomain CNAME.
-export const DEFAULT_CLOUD_API_URL = 'https://smartstudy-web.onrender.com';
+export const DEFAULT_CLOUD_API_URL = 'https://smartstudy-api.onrender.com';
 const BACKEND_LOCAL_PORT = '5000';
 
 /**
