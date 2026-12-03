@@ -50,6 +50,8 @@ services:
         value: Data Source=/app/data/smartstudy_cloud.db
       - key: FrontendHosting__RootPath
         value: /app/frontend
+      - key: MobileAccess__PublicBaseUrl
+        value: https://annguyen04it.id.vn
       - key: KeepAlive__Enabled
         value: "true"
       - key: KeepAlive__IntervalMinutes
