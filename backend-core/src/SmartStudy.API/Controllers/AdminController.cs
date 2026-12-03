@@ -18,17 +18,20 @@ public class AdminController : ControllerBase
     private readonly IAdminService _adminService;
     private readonly IRoomService _roomService;
     private readonly IMaterialService _materialService;
+    private readonly IAiMicroserviceClient _aiClient;
     private readonly ICurrentUserService _currentUser;
 
     public AdminController(
         IAdminService adminService,
         IRoomService roomService,
         IMaterialService materialService,
+        IAiMicroserviceClient aiClient,
         ICurrentUserService currentUser)
     {
         _adminService = adminService;
         _roomService = roomService;
         _materialService = materialService;
+        _aiClient = aiClient;
         _currentUser = currentUser;
     }
 
@@ -132,5 +135,21 @@ public class AdminController : ControllerBase
     {
         var data = await _adminService.GetAiUsageLogsAsync(featureType, isSuccess, pageNumber, pageSize, cancellationToken);
         return Ok(ApiResponse<PagedResult<AdminAiUsageLogDto>>.Ok(data));
+    }
+
+    [HttpGet("ai-status")]
+    public async Task<ActionResult<ApiResponse<AiRuntimeStatusResponse>>> GetAiStatus(CancellationToken cancellationToken)
+    {
+        var status = await _aiClient.GetRuntimeStatusAsync(cancellationToken);
+        return Ok(ApiResponse<AiRuntimeStatusResponse>.Ok(status));
+    }
+
+    [HttpPost("ai-key")]
+    public async Task<ActionResult<ApiResponse<AiRuntimeStatusResponse>>> UpdateAiKey(
+        [FromBody] UpdateAiKeyRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var status = await _aiClient.UpdateGeminiApiKeyAsync(request.ApiKey, cancellationToken);
+        return Ok(ApiResponse<AiRuntimeStatusResponse>.Ok(status, "Đã xác thực và kích hoạt khóa Gemini AI thành công."));
     }
 }

@@ -63,8 +63,16 @@ class AcademicAssistantService:
             haystack = f"{material.title}\n{material.summary}\n{material.extracted_excerpt or ''}"
             return score_text_relevance(haystack, question)
 
-        # sorted() ổn định: các tài liệu cùng điểm giữ thứ tự mới nhất trước như Backend gửi sang
-        ranked = sorted(request.material_summaries, key=relevance, reverse=True)
+        scores = [(relevance(m), idx, m) for idx, m in enumerate(request.material_summaries)]
+        max_score = max((s for s, _, _ in scores), default=0.0)
+
+        # Tối ưu tốc độ cho câu chào hỏi/xã giao siêu ngắn: chỉ đính kèm danh mục tiêu đề tài liệu để giảm ~85% Input Tokens
+        if len(question.strip()) <= 20 and max_score <= 0.0:
+            titles = ", ".join(m.title.strip() for m in request.material_summaries[:5] if m.title.strip())
+            return f"(Danh sách tài liệu sẵn có trong phòng: {titles})" if titles else "(Chưa có tài liệu.)"
+
+        # sorted() ổn định theo điểm giảm dần, giữ nguyên thứ tự gốc khi bằng điểm
+        ranked = [m for _, _, m in sorted(scores, key=lambda item: (-item[0], item[1]))]
         remaining = self._settings.assistant_material_context_chars
         blocks: list[str] = []
 

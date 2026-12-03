@@ -45,24 +45,38 @@ class GeminiClientWrapper:
     """Quản lý kết nối google-genai Client đa chế độ (Vertex Express / AI Studio) & tự phục hồi model."""
 
     FALLBACK_FLASH_MODELS: tuple[str, ...] = (
-        "gemini-2.5-flash",
         "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
         "gemini-3-flash-preview",
-        "gemini-3.8-flash",
-        "gemini-flash-latest",
+        "gemini-2.5-flash",
     )
 
-    # Chọn model theo độ trễ thực tế: model ra chữ đầu tiên quá chậm bị xếp cuối 5 phút, model 404 bị xếp cuối 1 giờ
-    SLOW_FIRST_CHUNK_MS = 2500
+    # Chọn model theo độ trễ thực tế: model ra chữ đầu tiên quá chậm (>6s) bị xếp cuối 5 phút, model 404 bị xếp cuối 1 giờ
+    SLOW_FIRST_CHUNK_MS = 6000
     SLOW_MODEL_COOLDOWN_SECONDS = 300
     MISSING_MODEL_COOLDOWN_SECONDS = 3600
     QUOTA_COOLDOWN_SECONDS = 60
+    PERSISTED_KEY_PATH = Path("/app/data/gemini_api_key.txt")
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._configured_model = (settings.gemini_model_name or "gemini-2.5-flash").strip()
-        self._last_working_model: str = self._configured_model
-        self._api_key = settings.gemini_api_key.strip()
+        # Ưu tiên khởi đầu bằng gemini-3.5-flash-lite (TTFT < 1s) nếu cấu hình đang để mặc định gemini-2.5-flash
+        self._last_working_model: str = (
+            "gemini-3.5-flash-lite"
+            if self._configured_model == "gemini-2.5-flash"
+            else self._configured_model
+        )
+        env_key = settings.gemini_api_key.strip()
+        if (not env_key or env_key == "YOUR_GEMINI_API_KEY_HERE") and self.PERSISTED_KEY_PATH.exists():
+            try:
+                persisted = self.PERSISTED_KEY_PATH.read_text(encoding="utf-8").strip()
+                if len(persisted) >= 12:
+                    env_key = persisted
+                    settings.gemini_api_key = persisted
+            except OSError:
+                pass
+        self._api_key = env_key
         self._vertex_disabled_on_project = False
         self._vertex_client: genai.Client | None = None
         self._studio_client: genai.Client | None = None
@@ -274,8 +288,15 @@ class GeminiClientWrapper:
         self._persist_key_to_dotenv(cleaned_key)
         logger.info("Đã kích hoạt khóa AI [%s] với model [%s].", self.provider_mode_label, resolved_model)
 
-    @staticmethod
-    def _persist_key_to_dotenv(cleaned_key: str) -> None:
+    @classmethod
+    def _persist_key_to_dotenv(cls, cleaned_key: str) -> None:
+        # Lưu bền vững vào /app/data trên môi trường Cloud Container (nếu có)
+        try:
+            if cls.PERSISTED_KEY_PATH.parent.exists():
+                cls.PERSISTED_KEY_PATH.write_text(cleaned_key + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
         env_path = Path(".env")
         escaped_line = f"GEMINI_API_KEY={cleaned_key}"
 

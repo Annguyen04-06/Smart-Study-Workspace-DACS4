@@ -83,6 +83,11 @@ public class AdminMaterialDto
     public DateTime CreatedAt { get; set; }
 }
 
+public class UpdateAiKeyRequestDto
+{
+    public string ApiKey { get; set; } = string.Empty;
+}
+
 public class AdminAiUsageLogDto
 {
     public int Id { get; set; }
