@@ -37,12 +37,12 @@ class Settings(BaseSettings):
 
     # Tối ưu tốc độ Trợ giảng @bot: tắt thinking, giới hạn đầu ra và rút gọn ngữ cảnh gửi Gemini
     assistant_temperature: float = Field(default=0.4)
-    assistant_max_output_tokens: int = Field(default=1024)
+    assistant_max_output_tokens: int = Field(default=1536)
     assistant_history_limit: int = Field(default=8)
     assistant_history_item_chars: int = Field(default=400)
     assistant_material_context_chars: int = Field(default=2500)
-    # Model quá tải (chữ đầu tiên chậm hơn 5 giây) bị bỏ qua và model nhanh hơn được ghi nhớ cho các câu hỏi sau
-    assistant_first_chunk_timeout_seconds: float = Field(default=5.0)
+    # Model quá tải (chữ đầu tiên chậm hơn 10 giây) bị bỏ qua và model nhanh hơn được ghi nhớ cho các câu hỏi sau
+    assistant_first_chunk_timeout_seconds: float = Field(default=10.0)
     cors_origins: str = Field(
         default="http://localhost:5000,http://localhost:5500,http://127.0.0.1:5500"
     )

@@ -1,9 +1,10 @@
 # =============================================================================
 # Smart Study Workspace — Cloud 24/7 All-in-One Image (Render.com / Railway / HF)
 # Build context: thư mục gốc Monorepo (.)
-# Đóng gói đồng thời:
+# Đóng gói đồng thời (Co-located 0.1ms Loopback Architecture):
+#   - Python 3 FastAPI AI Microservice (/app/ai-service -> 127.0.0.1:8000)
 #   - ASP.NET Core 8 Web API (/api/...) + SignalR Hub (/hubs/study-room)
-#   - Toàn bộ giao diện Frontend PWA (/frontend) phục vụ cùng HTTPS origin
+#   - Toàn bộ giao diện Frontend PWA (/app/frontend) phục vụ cùng HTTPS origin
 #   - Dual Database Provider mặc định bật Sqlite bền vững (smartstudy_cloud.db)
 #   - Tự lắng nghe biến môi trường $PORT của Cloud (mặc định 5000)
 # =============================================================================
@@ -26,38 +27,64 @@ RUN dotnet publish ./backend-core/src/SmartStudy.API/SmartStudy.API.csproj \
     -c Release -o /app/publish /p:UseAppHost=false
 
 # =============================================================================
-# Runtime Stage (ASP.NET Core 8.0 + SQLite Cloud DB + Frontend PWA tĩnh)
+# Runtime Stage (.NET 8.0 + Python FastAPI AI Loopback + SQLite + Frontend PWA)
 # =============================================================================
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 
-# Cài curl phục vụ Healthcheck & Self Keep-Alive
+# Cài curl & Python 3 phục vụ tầng AI Microservice nội bộ (127.0.0.1:8000)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    python3 \
+    python3-venv \
+    python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# Nạp bản build Backend Release
-COPY --from=build /app/publish ./
+# Cài đặt thư viện Python của ai-service vào virtualenv độc lập (tận dụng Docker layer cache)
+COPY ai-service/requirements.txt ./ai-service/requirements.txt
+RUN python3 -m venv /opt/ai-venv \
+    && /opt/ai-venv/bin/pip install --no-cache-dir -r ./ai-service/requirements.txt
 
-# Nạp toàn bộ tầng Frontend PWA vào /app/frontend cho All-in-One Host
+# Sao chép mã nguồn tầng AI Microservice
+COPY ai-service/app ./ai-service/app
+
+# Nạp bản build Backend Release & tầng Frontend PWA
+COPY --from=build /app/publish ./
 COPY frontend/ ./frontend/
 
-# Tạo sẵn thư mục lưu trữ SQLite DB và tệp PDF/Avatar tải lên
+# Tạo sẵn thư mục lưu trữ SQLite DB, khóa AI bền vững và tệp PDF/Avatar tải lên
 RUN mkdir -p /app/data /app/wwwroot/uploads/materials /app/wwwroot/uploads/avatars
 
-# Mặc định cấu hình Cloud chạy SQLite + tự động nạp Rich Seed Data + Keep-Alive
-# Lưu ý: KHÔNG set cứng ASPNETCORE_URLS để Program.cs tự đọc biến môi trường $PORT từ Render/Railway
+# Tạo script khởi chạy đồng thời AI Microservice (127.0.0.1:8000) + .NET 8 API ($PORT) chuẩn LF
+RUN printf '%s\n' \
+    '#!/bin/sh' \
+    'set -e' \
+    'export INTERNAL_API_KEY="${INTERNAL_API_KEY:-${AiMicroservice__InternalApiKey:-smartstudy-internal-secret-key-2026}}"' \
+    'export AiMicroservice__InternalApiKey="$INTERNAL_API_KEY"' \
+    'export AiMicroservice__BaseUrl="${AiMicroservice__BaseUrl:-http://127.0.0.1:8000}"' \
+    '(' \
+    '  cd /app/ai-service' \
+    '  exec /opt/ai-venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level info' \
+    ') &' \
+    'exec dotnet /app/SmartStudy.API.dll' \
+    > /app/start-allinone.sh && chmod +x /app/start-allinone.sh
+
+# Mặc định cấu hình Cloud chạy SQLite + tự động nạp Rich Seed Data + Keep-Alive 24/7
 ENV ASPNETCORE_ENVIRONMENT=Production \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     PORT=5000 \
     DatabaseProvider=Sqlite \
     ConnectionStrings__SqliteConnection="Data Source=/app/data/smartstudy_cloud.db" \
     FrontendHosting__RootPath=/app/frontend \
+    AiMicroservice__BaseUrl=http://127.0.0.1:8000 \
     KeepAlive__Enabled=true \
-    KeepAlive__IntervalMinutes=13
+    KeepAlive__IntervalMinutes=13 \
+    KeepAlive__PingAiService=true
 
 EXPOSE 5000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD sh -c 'curl -fsS http://127.0.0.1:${PORT:-5000}/api/health || exit 1'
+HEALTHCHECK --interval=30s --timeout=5s --start-period=35s --retries=3 \
+    CMD sh -c 'curl -fsS http://127.0.0.1:${PORT:-5000}/api/health && curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1'
 
-ENTRYPOINT ["dotnet", "SmartStudy.API.dll"]
+ENTRYPOINT ["/app/start-allinone.sh"]

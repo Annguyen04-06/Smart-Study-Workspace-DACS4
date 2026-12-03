@@ -1,14 +1,14 @@
 # =============================================================================
 # Smart Study Workspace — Render.com 1-Click Blueprint (Chạy Miễn phí 24/7)
-# Đẩy code lên GitHub -> Render Dashboard -> New + -> Blueprint -> chọn repo này.
-# Tự động dựng trọn gói 2 Web Service HTTPS kết nối nội bộ với nhau:
-#   1. smartstudy-ai  : Python FastAPI Microservice (Google Gemini 2.5 Flash)
-#   2. smartstudy-web : ASP.NET Core 8 All-in-One (API + SignalR + Frontend PWA + SQLite Cloud DB)
+# Kiến trúc Co-located Loopback (0.1ms):
+#   - smartstudy-web chạy đồng thời ASP.NET Core 8 + SignalR + Frontend PWA + SQLite
+#     VÀ Python FastAPI Gemini AI ngay trên 127.0.0.1:8000 (không trễ mạng chéo,
+#     không bị proxy đệm luồng SSE Streaming @bot, không ngủ riêng lẻ).
 # =============================================================================
 
 services:
   # ---------------------------------------------------------------------------
-  # 1. Tầng AI Microservice (Python 3.11 + FastAPI + google-genai)
+  # 1. Tầng AI Microservice độc lập (giữ tương thích Blueprint hiện hữu)
   # ---------------------------------------------------------------------------
   - type: web
     name: smartstudy-ai
@@ -23,14 +23,14 @@ services:
       - key: APP_ENV
         value: production
       - key: GEMINI_MODEL_NAME
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: GEMINI_API_KEY
         sync: false
       - key: INTERNAL_API_KEY
         generateValue: true
 
   # ---------------------------------------------------------------------------
-  # 2. Tầng Backend Core + SignalR + Frontend PWA All-in-One (.NET 8 + SQLite)
+  # 2. Tầng All-in-One (.NET 8 + SignalR + Python AI 127.0.0.1:8000 + SQLite + PWA)
   # ---------------------------------------------------------------------------
   - type: web
     name: smartstudy-web
@@ -58,15 +58,13 @@ services:
         value: "13"
       - key: KeepAlive__PingAiService
         value: "true"
+      - key: GEMINI_MODEL_NAME
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
       - key: JwtSettings__SecretKey
         generateValue: true
+      - key: INTERNAL_API_KEY
+        generateValue: true
       - key: AiMicroservice__BaseUrl
-        fromService:
-          type: web
-          name: smartstudy-ai
-          envVarKey: RENDER_EXTERNAL_URL
-      - key: AiMicroservice__InternalApiKey
-        fromService:
-          type: web
-          name: smartstudy-ai
-          envVarKey: INTERNAL_API_KEY
+        value: http://127.0.0.1:8000
