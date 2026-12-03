@@ -227,7 +227,7 @@ class GeminiClientWrapper:
 
                     if self._is_retryable_model_error(err_upper):
                         is_missing_model = "404" in err_upper or "NOT_FOUND" in err_upper
-                        if is_missing_model and key == self._api_key and client_kind == "studio":
+                        if is_missing_model and key == self._api_key:
                             self._demote_model(candidate_model, self.MISSING_MODEL_COOLDOWN_SECONDS, "model không tồn tại với khóa này")
                         elif self._is_quota_error(err_upper) and key == self._api_key:
                             self._demote_model(candidate_model, self.QUOTA_COOLDOWN_SECONDS, "hết hạn mức (429) trong phút này")

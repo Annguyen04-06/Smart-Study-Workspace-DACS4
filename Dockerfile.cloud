@@ -61,7 +61,7 @@ RUN printf '%s\n' \
     'set -e' \
     'export INTERNAL_API_KEY="${INTERNAL_API_KEY:-${AiMicroservice__InternalApiKey:-smartstudy-internal-secret-key-2026}}"' \
     'export AiMicroservice__InternalApiKey="$INTERNAL_API_KEY"' \
-    'export AiMicroservice__BaseUrl="${AiMicroservice__BaseUrl:-http://127.0.0.1:8000}"' \
+    'export AiMicroservice__BaseUrl="http://127.0.0.1:8000"' \
     '(' \
     '  cd /app/ai-service' \
     '  exec /opt/ai-venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level info' \
