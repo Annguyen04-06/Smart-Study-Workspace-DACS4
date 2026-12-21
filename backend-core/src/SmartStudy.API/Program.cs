@@ -23,6 +23,7 @@ using SmartStudy.Application.Common.Models;
 using SmartStudy.Infrastructure;
 using SmartStudy.Infrastructure.Persistence;
 using SmartStudy.Infrastructure.Persistence.Seed;
+using SmartStudy.Infrastructure.Serialization;
 
 // Đảm bảo thư mục wwwroot/uploads tồn tại trước khi khởi tạo WebApplication
 var initialWebRoot = Path.Combine(Directory.GetCurrentDirectory(), "wwwroot");
@@ -121,6 +122,8 @@ builder.Services
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
+        options.JsonSerializerOptions.Converters.Add(new NullableUtcDateTimeJsonConverter());
     })
     .ConfigureApiBehaviorOptions(options =>
     {
@@ -148,6 +151,8 @@ builder.Services
     .AddJsonProtocol(protocol =>
     {
         protocol.PayloadSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        protocol.PayloadSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
+        protocol.PayloadSerializerOptions.Converters.Add(new NullableUtcDateTimeJsonConverter());
     });
 
 builder.Services.AddEndpointsApiExplorer();

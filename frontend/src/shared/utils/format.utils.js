@@ -2,12 +2,31 @@
  * Bộ hàm định dạng thời gian tương đối tiếng Việt, dung lượng tệp MB, đồng hồ mm:ss và con số.
  */
 
-export function formatRelativeTime(isoDateString) {
-    if (!isoDateString) {
-        return '';
+/**
+ * Phân tích chuỗi thời gian từ Backend sang đối tượng Date chuẩn UTC.
+ * Nếu chuỗi ISO thiếu hậu tố múi giờ ('Z' hoặc +/-hh:mm) — ví dụ từ bản cache cũ — tự động coi là UTC.
+ */
+export function parseUtcDate(value) {
+    if (!value) {
+        return null;
     }
-    const date = new Date(isoDateString);
-    if (Number.isNaN(date.getTime())) {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value;
+    }
+    let normalized = String(value).trim();
+    if (!normalized) {
+        return null;
+    }
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(normalized)) {
+        normalized = normalized.replace(' ', 'T') + 'Z';
+    }
+    const date = new Date(normalized);
+    return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function formatRelativeTime(isoDateString) {
+    const date = parseUtcDate(isoDateString);
+    if (!date) {
         return '';
     }
     const diffSeconds = Math.floor((Date.now() - date.getTime()) / 1000);
@@ -26,15 +45,12 @@ export function formatRelativeTime(isoDateString) {
     if (diffDays < 7) {
         return `${diffDays} ngày trước`;
     }
-    return formatDateTime(isoDateString);
+    return formatDateTime(date);
 }
 
 export function formatDateTime(isoDateString) {
-    if (!isoDateString) {
-        return '';
-    }
-    const date = new Date(isoDateString);
-    if (Number.isNaN(date.getTime())) {
+    const date = parseUtcDate(isoDateString);
+    if (!date) {
         return '';
     }
     return new Intl.DateTimeFormat('vi-VN', {
@@ -47,11 +63,8 @@ export function formatDateTime(isoDateString) {
 }
 
 export function formatShortTime(isoDateString) {
-    if (!isoDateString) {
-        return '';
-    }
-    const date = new Date(isoDateString);
-    if (Number.isNaN(date.getTime())) {
+    const date = parseUtcDate(isoDateString);
+    if (!date) {
         return '';
     }
     return new Intl.DateTimeFormat('vi-VN', {
