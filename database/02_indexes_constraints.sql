@@ -123,6 +123,14 @@ BEGIN
 END
 GO
 
+-- Tối ưu đối chiếu mã OTP xác thực Gmail đăng ký theo Email
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_EmailVerificationTokens_Email_ExpiresAt' AND object_id = OBJECT_ID(N'[dbo].[EmailVerificationTokens]'))
+BEGIN
+    CREATE NONCLUSTERED INDEX [IX_EmailVerificationTokens_Email_ExpiresAt]
+        ON [dbo].[EmailVerificationTokens] ([Email] ASC, [IsUsed] ASC, [ExpiresAt] DESC);
+END
+GO
+
 -- =============================================================================
 -- PHẦN 3: CHECK CONSTRAINTS ĐẢM BẢO TOÀN VẸN MIỀN DỮ LIỆU
 -- =============================================================================

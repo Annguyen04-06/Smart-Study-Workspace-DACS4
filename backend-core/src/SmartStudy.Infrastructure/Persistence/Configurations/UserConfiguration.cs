@@ -46,6 +46,9 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(x => x.IsLocked)
             .HasDefaultValue(false);
 
+        builder.Property(x => x.IsEmailVerified)
+            .HasDefaultValue(true);
+
         builder.Property(x => x.CreatedAt)
             .IsRequired();
 

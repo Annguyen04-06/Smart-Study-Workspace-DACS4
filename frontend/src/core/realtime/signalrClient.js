@@ -25,6 +25,7 @@ const SERVER_EVENTS = [
     'BotStreamComplete',
     'BotStreamFailed',
     'ServerVersion',
+    'AccountLocked',
     'WorkspaceResourceUpdated',
     'PomodoroStateUpdated',
     'MessagePinUpdated',
@@ -281,6 +282,20 @@ class SignalRRealtimeClient {
             window.signalR &&
             this._connection.state === window.signalR.HubConnectionState.Connected
         );
+    }
+
+    async disconnect() {
+        this._activeRoomId = null;
+        if (!this._connection) {
+            return;
+        }
+        const conn = this._connection;
+        this._connection = null;
+        try {
+            await conn.stop();
+        } catch {
+            // Bỏ qua lỗi khi chủ động ngắt phiên (ví dụ đăng xuất hoặc bị khóa tài khoản)
+        }
     }
 }
 

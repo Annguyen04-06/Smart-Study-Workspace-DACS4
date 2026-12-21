@@ -10,7 +10,7 @@
  *   Stale-While-Revalidate trong cache riêng để khi tải lại trang lúc mất mạng giao diện vẫn nguyên vẹn.
  */
 
-const CACHE_VERSION = 'v6';
+const CACHE_VERSION = 'v7';
 const CACHE_NAME = `smartstudy-cache-${CACHE_VERSION}`;
 const CDN_CACHE_NAME = `smartstudy-cdn-${CACHE_VERSION}`;
 const NETWORK_TIMEOUT_MS = 4000;
@@ -30,6 +30,8 @@ const STATIC_ASSETS = [
     './offline.html',
     './manifest.webmanifest',
     './pages/auth/login.html',
+    './pages/auth/register.html',
+    './pages/auth/forgot-password.html',
     './pages/student/dashboard.html',
     './pages/student/workspace.html',
     './pages/student/profile.html',
@@ -47,6 +49,7 @@ const STATIC_ASSETS = [
     './src/core/realtime/signalrClient.js',
     './src/core/state/appStore.js',
     './src/core/guards/routeGuard.js',
+    './src/core/guards/sessionGuard.js',
     './src/core/sync/otaUpdater.service.js',
     './src/core/storage/offlineDb.service.js',
     './src/core/storage/offlineStore.js',
@@ -76,7 +79,14 @@ self.addEventListener('install', (event) => {
     })());
 });
 
-const LEGACY_PRE_OTA_CACHES = new Set(['smartstudy-cache-v1', 'smartstudy-cache-v2', 'smartstudy-cache-v3', 'smartstudy-cache-v4']);
+const LEGACY_PRE_OTA_CACHES = new Set([
+    'smartstudy-cache-v1',
+    'smartstudy-cache-v2',
+    'smartstudy-cache-v3',
+    'smartstudy-cache-v4',
+    'smartstudy-cache-v5',
+    'smartstudy-cache-v6'
+]);
 
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {

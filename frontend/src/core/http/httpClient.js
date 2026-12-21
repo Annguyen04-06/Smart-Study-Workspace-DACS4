@@ -150,14 +150,26 @@ class HttpClient {
             payload = null;
         }
 
-        if (response.status === 401) {
-            const isAuthPage = window.location.pathname.includes('/auth/login.html') ||
-                               window.location.pathname.includes('/auth/register.html');
+        const isAccountLocked = (
+            payload?.data?.code === 'ACCOUNT_LOCKED'
+            || (Array.isArray(payload?.errors) && payload.errors.includes('ACCOUNT_LOCKED'))
+            || (response.status === 403 && String(payload?.message || '').toLowerCase().includes('tạm khóa'))
+        );
+
+        if (response.status === 401 || isAccountLocked) {
+            const path = window.location.pathname;
+            const isAuthPage = path.includes('/auth/login.html')
+                || path.includes('/auth/register.html')
+                || path.includes('/auth/forgot-password.html');
             appStore.clearAuthSession();
             if (!isAuthPage) {
-                window.location.href = ROUTES.LOGIN;
+                const targetUrl = isAccountLocked ? `${ROUTES.LOGIN}?reason=locked` : ROUTES.LOGIN;
+                window.location.replace(targetUrl);
             }
-            throw new ApiError(payload?.message || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 401);
+            throw new ApiError(
+                payload?.message || 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+                response.status
+            );
         }
 
         if (!response.ok || (payload && payload.success === false)) {

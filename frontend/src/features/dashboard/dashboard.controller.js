@@ -5,6 +5,7 @@
 
 import { buildWorkspaceUrl } from '../../core/config/app.config.js';
 import { requireAuth } from '../../core/guards/routeGuard.js';
+import { initSessionGuard } from '../../core/guards/sessionGuard.js';
 import { offlineDb } from '../../core/storage/offlineDb.service.js';
 import { registerWorkspacePaletteActions } from '../../shared/components/commandPalette.component.js';
 import { renderEmptyState } from '../../shared/components/emptyState.component.js';
@@ -121,6 +122,7 @@ function initDashboardPage() {
     const currentUser = requireAuth();
     if (!currentUser) return;
 
+    initSessionGuard({ manageConnection: true });
     mountNavbar('#app-navbar', 'dashboard');
 
     const welcomeEl = qs('#dashboard-welcome-name');

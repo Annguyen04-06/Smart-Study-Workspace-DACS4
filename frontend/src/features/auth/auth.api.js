@@ -10,6 +10,11 @@ export const authApi = {
         return res.data;
     },
 
+    async sendRegisterOtp(payload) {
+        const res = await httpClient.post('/auth/register/send-otp', payload);
+        return res.data;
+    },
+
     async register(payload) {
         const res = await httpClient.post('/auth/register', payload);
         return res.data;

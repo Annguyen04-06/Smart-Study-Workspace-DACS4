@@ -27,13 +27,14 @@ public class AppDbContext : DbContext, IAppDbContext
     public DbSet<Flashcard> Flashcards => Set<Flashcard>();
     public DbSet<AiUsageLog> AiUsageLogs => Set<AiUsageLog>();
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
+    public DbSet<EmailVerificationToken> EmailVerificationTokens => Set<EmailVerificationToken>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
 
-        // Chuẩn hóa kiểu cột đặc thù SQL Server (nvarchar(max), char(1)) sang TEXT khi chạy chế độ SQLite Cloud
+        // Chuẩn hóa kiểu cột đặc thù SQL Server sang SQLite / PostgreSQL khi chạy môi trường Cloud 24/7
         if (Database.IsSqlite())
         {
             foreach (var entityType in modelBuilder.Model.GetEntityTypes())
@@ -45,6 +46,34 @@ public class AppDbContext : DbContext, IAppDbContext
                         || string.Equals(columnType, "char(1)", StringComparison.OrdinalIgnoreCase))
                     {
                         property.SetColumnType("TEXT");
+                    }
+                }
+            }
+        }
+        else if (Database.IsNpgsql())
+        {
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var property in entityType.GetProperties())
+                {
+                    var columnType = property.GetColumnType();
+                    if (string.Equals(columnType, "nvarchar(max)", StringComparison.OrdinalIgnoreCase))
+                    {
+                        property.SetColumnType("text");
+                    }
+                    else if (string.Equals(columnType, "char(1)", StringComparison.OrdinalIgnoreCase))
+                    {
+                        property.SetColumnType("character(1)");
+                    }
+                }
+
+                // PostgreSQL yêu cầu trích dẫn kép "StudentCode" thay vì dấu ngoặc vuông [StudentCode] của SQL Server
+                foreach (var index in entityType.GetIndexes())
+                {
+                    var filter = index.GetFilter();
+                    if (!string.IsNullOrEmpty(filter) && filter.Contains('['))
+                    {
+                        index.SetFilter(filter.Replace("[", "\"").Replace("]", "\""));
                     }
                 }
             }

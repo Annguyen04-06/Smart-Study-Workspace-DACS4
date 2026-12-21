@@ -22,6 +22,7 @@ public interface IAppDbContext
     DbSet<Flashcard> Flashcards { get; }
     DbSet<AiUsageLog> AiUsageLogs { get; }
     DbSet<PasswordResetToken> PasswordResetTokens { get; }
+    DbSet<EmailVerificationToken> EmailVerificationTokens { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }

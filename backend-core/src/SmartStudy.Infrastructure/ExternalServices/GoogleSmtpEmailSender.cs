@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Net.Mail;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -9,7 +11,12 @@ using SmartStudy.Domain.Exceptions;
 namespace SmartStudy.Infrastructure.ExternalServices;
 
 /// <summary>
-/// Cấu hình máy chủ thư điện tử Google Gmail SMTP (sử dụng Google App Password 16 ký tự).
+/// Cấu hình gửi Email OTP đa kênh:
+/// - Render Free Tier chặn cổng SMTP ra ngoài (25/465/587), nên ưu tiên các kênh HTTPS cổng 443:
+///   1. Google Apps Script / HTTPS Mail Relay (EmailRelayUrl + EmailRelaySecret)
+///   2. Brevo Transactional Email API v3 (BrevoApiKey — miễn phí 300 thư/ngày tới mọi Gmail)
+///   3. Resend Email API (ResendApiKey — miễn phí 100 thư/ngày)
+/// - Trên máy Local Windows hoặc VPS chuẩn (cổng 587 mở): gửi trực tiếp qua Google Gmail SMTP.
 /// </summary>
 public class GoogleSmtpSettings
 {
@@ -21,110 +28,372 @@ public class GoogleSmtpSettings
     public string SenderName { get; set; } = "Smart Study Workspace VKU";
     public string SenderEmail { get; set; } = string.Empty;
     public string AppPassword { get; set; } = string.Empty;
+
+    // Các kênh gửi thư qua HTTPS (Port 443) dùng cho Cloud Hosting (Render Free Tier)
+    public string RelayUrl { get; set; } = string.Empty;
+    public string RelaySecret { get; set; } = string.Empty;
+    public string BrevoApiKey { get; set; } = string.Empty;
+    public string ResendApiKey { get; set; } = string.Empty;
+    public string ResendFromEmail { get; set; } = string.Empty;
 }
 
 /// <summary>
-/// Dịch vụ gửi Email mã OTP đặt lại mật khẩu thật qua Google Gmail SMTP (smtp.gmail.com:587).
+/// Dịch vụ gửi Email mã OTP thật cho cả Quên Mật khẩu và Xác thực Gmail Đăng ký tài khoản.
+/// Tự động chọn kênh khả dụng: HTTPS Relay -> Brevo API v3 -> Resend API -> Google Gmail SMTP (Port 587).
 /// </summary>
 public class GoogleSmtpEmailSender : IEmailSender
 {
     private readonly GoogleSmtpSettings _settings;
+    private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<GoogleSmtpEmailSender> _logger;
 
     public GoogleSmtpEmailSender(
         IOptionsSnapshot<GoogleSmtpSettings> options,
+        IHttpClientFactory httpClientFactory,
         ILogger<GoogleSmtpEmailSender> logger)
     {
         _settings = options.Value;
+        _httpClientFactory = httpClientFactory;
         _logger = logger;
     }
 
-    public async Task<EmailDeliveryResult> SendPasswordResetOtpAsync(
+    public Task<EmailDeliveryResult> SendPasswordResetOtpAsync(
         string recipientEmail,
         string recipientName,
         string otpCode,
         CancellationToken cancellationToken = default)
     {
-        var senderEmail = !string.IsNullOrWhiteSpace(_settings.SenderEmail)
-            ? _settings.SenderEmail.Trim()
-            : Environment.GetEnvironmentVariable("GOOGLE_SMTP_EMAIL")?.Trim() ?? string.Empty;
+        var subject = $"[{otpCode}] Mã xác thực đặt lại mật khẩu — Smart Study Workspace";
+        var htmlBody = BuildOtpEmailHtml(
+            fullName: recipientName,
+            otpCode: otpCode,
+            badgeText: "Smart Study Workspace VKU",
+            headingText: "Yêu cầu Đặt lại Mật khẩu",
+            introText: "Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản học tập của bạn. Vui lòng nhập mã xác thực 6 chữ số dưới đây để tiếp tục:",
+            safetyNote: "Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua thư này và giữ an toàn cho tài khoản.");
 
-        var rawAppPassword = !string.IsNullOrWhiteSpace(_settings.AppPassword)
-            ? _settings.AppPassword
-            : Environment.GetEnvironmentVariable("GOOGLE_SMTP_APP_PASSWORD") ?? string.Empty;
+        return SendEmailWithFallbackAsync(
+            recipientEmail,
+            recipientName,
+            subject,
+            htmlBody,
+            "Mã xác thực đặt lại mật khẩu gồm 6 chữ số đã được gửi tới hộp thư Email của bạn.",
+            cancellationToken);
+    }
 
+    public Task<EmailDeliveryResult> SendRegistrationOtpAsync(
+        string recipientEmail,
+        string recipientName,
+        string otpCode,
+        CancellationToken cancellationToken = default)
+    {
+        var subject = $"[{otpCode}] Mã xác thực Email đăng ký — Smart Study Workspace";
+        var htmlBody = BuildOtpEmailHtml(
+            fullName: recipientName,
+            otpCode: otpCode,
+            badgeText: "Xác thực Tài khoản Sinh viên",
+            headingText: "Chào mừng đến Smart Study Workspace!",
+            introText: "Cảm ơn bạn đã đăng ký tài khoản học tập tại Smart Study Workspace. Để hoàn tất tạo tài khoản và đảm bảo Email chính chủ, vui lòng nhập mã xác thực 6 chữ số dưới đây:",
+            safetyNote: "Nếu bạn không thực hiện đăng ký tài khoản này, vui lòng bỏ qua thư điện tử này.");
+
+        return SendEmailWithFallbackAsync(
+            recipientEmail,
+            recipientName,
+            subject,
+            htmlBody,
+            "Mã xác thực đăng ký gồm 6 chữ số đã được gửi tới hộp thư Gmail/Email của bạn.",
+            cancellationToken);
+    }
+
+    private async Task<EmailDeliveryResult> SendEmailWithFallbackAsync(
+        string recipientEmail,
+        string recipientName,
+        string subject,
+        string htmlBody,
+        string successNote,
+        CancellationToken cancellationToken)
+    {
+        var senderEmail = FirstNonEmpty(_settings.SenderEmail, Environment.GetEnvironmentVariable("GOOGLE_SMTP_EMAIL"));
+        var rawAppPassword = FirstNonEmpty(_settings.AppPassword, Environment.GetEnvironmentVariable("GOOGLE_SMTP_APP_PASSWORD"));
         var normalizedAppPassword = new string(rawAppPassword.Where(c => !char.IsWhiteSpace(c)).ToArray());
 
-        if (string.IsNullOrWhiteSpace(senderEmail) || string.IsNullOrWhiteSpace(normalizedAppPassword))
+        var relayUrl = FirstNonEmpty(_settings.RelayUrl, Environment.GetEnvironmentVariable("EMAIL_RELAY_URL"));
+        var relaySecret = FirstNonEmpty(_settings.RelaySecret, Environment.GetEnvironmentVariable("EMAIL_RELAY_SECRET"));
+        var brevoKey = FirstNonEmpty(_settings.BrevoApiKey, Environment.GetEnvironmentVariable("BREVO_API_KEY"));
+        var resendKey = FirstNonEmpty(_settings.ResendApiKey, Environment.GetEnvironmentVariable("RESEND_API_KEY"));
+        var resendFrom = FirstNonEmpty(_settings.ResendFromEmail, Environment.GetEnvironmentVariable("RESEND_FROM_EMAIL"), senderEmail);
+
+        var hasHttpsChannel = !string.IsNullOrWhiteSpace(relayUrl)
+            || !string.IsNullOrWhiteSpace(brevoKey)
+            || !string.IsNullOrWhiteSpace(resendKey);
+        var hasSmtpChannel = !string.IsNullOrWhiteSpace(senderEmail) && !string.IsNullOrWhiteSpace(normalizedAppPassword);
+
+        if (!hasHttpsChannel && !hasSmtpChannel)
         {
-            throw new DomainException("Dịch vụ gửi thư khôi phục mật khẩu hiện chưa sẵn sàng. Vui lòng thử lại sau.");
+            throw new DomainException("Dịch vụ gửi thư xác thực OTP hiện chưa được cấu hình máy chủ gửi Email. Vui lòng liên hệ Quản trị viên.");
         }
 
-        try
+        var channelErrors = new List<string>();
+
+        // 1. Kênh HTTPS Relay (Google Apps Script Web App gửi trực tiếp từ Gmail của hệ thống — vượt rào cản cổng 587 trên Render Free)
+        if (!string.IsNullOrWhiteSpace(relayUrl))
         {
-            using var message = new MailMessage
+            try
             {
-                From = new MailAddress(senderEmail, _settings.SenderName, Encoding.UTF8),
-                Subject = $"[{otpCode}] Mã xác thực đặt lại mật khẩu — Smart Study Workspace",
-                Body = BuildHtmlEmailBody(recipientName, otpCode),
-                IsBodyHtml = true,
-                BodyEncoding = Encoding.UTF8,
-                SubjectEncoding = Encoding.UTF8
-            };
-            message.To.Add(new MailAddress(recipientEmail.Trim(), recipientName, Encoding.UTF8));
-
-            using var smtpClient = new SmtpClient(_settings.Host, _settings.Port)
+                await SendViaHttpsRelayAsync(relayUrl, relaySecret, recipientEmail, recipientName, subject, htmlBody, cancellationToken);
+                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua HTTPS Relay tới {Recipient}.", recipientEmail);
+                return new EmailDeliveryResult(true, successNote);
+            }
+            catch (Exception ex)
             {
-                EnableSsl = _settings.EnableSsl,
-                TargetName = $"STARTTLS/{_settings.Host}",
-                DeliveryMethod = SmtpDeliveryMethod.Network,
-                UseDefaultCredentials = false,
-                Credentials = new NetworkCredential(senderEmail, normalizedAppPassword),
-                Timeout = 15000
-            };
-
-            await smtpClient.SendMailAsync(message, cancellationToken);
-            _logger.LogInformation("[SmartStudy OTP] Đã gửi thành công email OTP từ {Sender} tới {Recipient}.", senderEmail, recipientEmail);
-
-            return new EmailDeliveryResult(
-                SentViaSmtp: true,
-                DeliveryNote: "Mã xác thực 6 chữ số đã được gửi tới hộp thư Email của bạn.");
+                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua HTTPS Relay thất bại tới {Recipient}.", recipientEmail);
+                channelErrors.Add($"HTTPS Relay: {ex.Message}");
+            }
         }
-        catch (SmtpException ex)
+
+        // 2. Kênh Brevo Transactional Email API v3 (miễn phí 300 thư/ngày, cổng 443 HTTPS)
+        if (!string.IsNullOrWhiteSpace(brevoKey) && !string.IsNullOrWhiteSpace(senderEmail))
         {
-            _logger.LogError(ex, "[SmartStudy OTP] Lỗi xác thực hoặc gửi thư Google SMTP với SenderEmail={Sender}.", senderEmail);
-            throw new DomainException("Không thể gửi thư xác thực qua máy chủ Gmail (khóa App Password chưa khớp với tài khoản gửi hoặc đã hết hiệu lực).");
+            try
+            {
+                await SendViaBrevoApiAsync(brevoKey, senderEmail, recipientEmail, recipientName, subject, htmlBody, cancellationToken);
+                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Brevo API v3 tới {Recipient}.", recipientEmail);
+                return new EmailDeliveryResult(true, successNote);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua Brevo API v3 thất bại tới {Recipient}.", recipientEmail);
+                channelErrors.Add($"Brevo API: {ex.Message}");
+            }
         }
-        catch (Exception ex)
+
+        // 3. Kênh Resend API (cổng 443 HTTPS)
+        if (!string.IsNullOrWhiteSpace(resendKey) && !string.IsNullOrWhiteSpace(resendFrom))
         {
-            _logger.LogError(ex, "[SmartStudy OTP] Lỗi kết nối máy chủ thư điện tử khi gửi tới {Recipient}.", recipientEmail);
-            throw new DomainException("Không thể kết nối máy chủ gửi thư. Vui lòng thử lại sau giây lát.");
+            try
+            {
+                await SendViaResendApiAsync(resendKey, resendFrom, recipientEmail, subject, htmlBody, cancellationToken);
+                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Resend API tới {Recipient}.", recipientEmail);
+                return new EmailDeliveryResult(true, successNote);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua Resend API thất bại tới {Recipient}.", recipientEmail);
+                channelErrors.Add($"Resend API: {ex.Message}");
+            }
+        }
+
+        // 4. Kênh Google Gmail SMTP trực tiếp (smtp.gmail.com:587 — hoạt động mượt trên Local Windows & VPS chuẩn)
+        if (hasSmtpChannel)
+        {
+            try
+            {
+                await SendViaGmailSmtpAsync(senderEmail, normalizedAppPassword, recipientEmail, recipientName, subject, htmlBody, cancellationToken);
+                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Gmail SMTP từ {Sender} tới {Recipient}.", senderEmail, recipientEmail);
+                return new EmailDeliveryResult(true, successNote);
+            }
+            catch (SmtpException ex)
+            {
+                _logger.LogError(ex, "[SmartStudy OTP] Lỗi xác thực/gửi thư Gmail SMTP với SenderEmail={Sender}.", senderEmail);
+                channelErrors.Add($"Gmail SMTP: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[SmartStudy OTP] Lỗi kết nối Gmail SMTP tới {Recipient}.", recipientEmail);
+                channelErrors.Add($"Gmail SMTP timeout/network: {ex.Message}");
+            }
+        }
+
+        _logger.LogError("[SmartStudy OTP] Toàn bộ kênh gửi thư đều thất bại cho {Recipient}: {Details}", recipientEmail, string.Join(" | ", channelErrors));
+        throw new DomainException("Không thể gửi thư xác thực OTP tới địa chỉ Email này lúc này. Vui lòng thử lại sau giây lát.");
+    }
+
+    private async Task SendViaHttpsRelayAsync(
+        string relayUrl,
+        string relaySecret,
+        string recipientEmail,
+        string recipientName,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken)
+    {
+        var client = _httpClientFactory.CreateClient("EmailHttpsDelivery");
+        var payload = new
+        {
+            secret = relaySecret,
+            to = recipientEmail.Trim(),
+            toName = recipientName.Trim(),
+            senderName = _settings.SenderName,
+            subject,
+            htmlBody
+        };
+
+        using var response = await client.PostAsJsonAsync(relayUrl, payload, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Truncate(body, 180)}");
+        }
+
+        // Google Apps Script trả HTTP 200 kể cả khi JSON bên trong là { "ok": false }
+        if (body.Contains("\"ok\":false", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("\"ok\": false", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("\"success\":false", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Relay báo lỗi: {Truncate(body, 180)}");
         }
     }
 
-    private static string BuildHtmlEmailBody(string fullName, string otpCode)
+    private async Task SendViaBrevoApiAsync(
+        string apiKey,
+        string senderEmail,
+        string recipientEmail,
+        string recipientName,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken)
+    {
+        var client = _httpClientFactory.CreateClient("EmailHttpsDelivery");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email")
+        {
+            Content = JsonContent.Create(new
+            {
+                sender = new { name = _settings.SenderName, email = senderEmail.Trim() },
+                to = new[] { new { email = recipientEmail.Trim(), name = recipientName.Trim() } },
+                subject,
+                htmlContent = htmlBody
+            })
+        };
+        request.Headers.Add("api-key", apiKey.Trim());
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+        using var response = await client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var err = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Truncate(err, 180)}");
+        }
+    }
+
+    private async Task SendViaResendApiAsync(
+        string apiKey,
+        string fromEmail,
+        string recipientEmail,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken)
+    {
+        var client = _httpClientFactory.CreateClient("EmailHttpsDelivery");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.resend.com/emails")
+        {
+            Content = JsonContent.Create(new
+            {
+                from = $"{_settings.SenderName} <{fromEmail.Trim()}>",
+                to = new[] { recipientEmail.Trim() },
+                subject,
+                html = htmlBody
+            })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+
+        using var response = await client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var err = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Truncate(err, 180)}");
+        }
+    }
+
+    private async Task SendViaGmailSmtpAsync(
+        string senderEmail,
+        string normalizedAppPassword,
+        string recipientEmail,
+        string recipientName,
+        string subject,
+        string htmlBody,
+        CancellationToken cancellationToken)
+    {
+        using var message = new MailMessage
+        {
+            From = new MailAddress(senderEmail, _settings.SenderName, Encoding.UTF8),
+            Subject = subject,
+            Body = htmlBody,
+            IsBodyHtml = true,
+            BodyEncoding = Encoding.UTF8,
+            SubjectEncoding = Encoding.UTF8
+        };
+        message.To.Add(new MailAddress(recipientEmail.Trim(), recipientName, Encoding.UTF8));
+
+        using var smtpClient = new SmtpClient(_settings.Host, _settings.Port)
+        {
+            EnableSsl = _settings.EnableSsl,
+            TargetName = $"STARTTLS/{_settings.Host}",
+            DeliveryMethod = SmtpDeliveryMethod.Network,
+            UseDefaultCredentials = false,
+            Credentials = new NetworkCredential(senderEmail, normalizedAppPassword),
+            Timeout = 10000
+        };
+
+        // Timeout thực cho SendMailAsync vì SmtpClient.Timeout không luôn hủy đúng lúc trên Linux/Docker
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        await smtpClient.SendMailAsync(message, timeoutCts.Token);
+    }
+
+    private static string FirstNonEmpty(params string?[] candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                return candidate.Trim();
+            }
+        }
+        return string.Empty;
+    }
+
+    private static string Truncate(string input, int maxLength)
+    {
+        if (string.IsNullOrEmpty(input) || input.Length <= maxLength)
+        {
+            return input;
+        }
+        return input[..maxLength];
+    }
+
+    private static string BuildOtpEmailHtml(
+        string fullName,
+        string otpCode,
+        string badgeText,
+        string headingText,
+        string introText,
+        string safetyNote)
     {
         var safeName = WebUtility.HtmlEncode(fullName);
+        var safeBadge = WebUtility.HtmlEncode(badgeText);
+        var safeHeading = WebUtility.HtmlEncode(headingText);
+        var safeIntro = WebUtility.HtmlEncode(introText);
+        var safeNote = WebUtility.HtmlEncode(safetyNote);
+
         return $@"
 <!DOCTYPE html>
 <html lang=""vi"">
 <body style=""margin:0;padding:24px;background-color:#f8fafc;font-family:'Segoe UI',Inter,Arial,sans-serif;color:#0f172a;"">
   <div style=""max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,42,0.06);"">
     <div style=""background:linear-gradient(135deg,#4f46e5,#7c3aed);padding:24px 28px;color:#ffffff;"">
-      <div style=""font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;"">Smart Study Workspace VKU</div>
-      <h1 style=""margin:8px 0 0;font-size:20px;font-weight:800;"">Yêu cầu Đặt lại Mật khẩu</h1>
+      <div style=""font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;"">{safeBadge}</div>
+      <h1 style=""margin:8px 0 0;font-size:20px;font-weight:800;"">{safeHeading}</h1>
     </div>
     <div style=""padding:28px;"">
       <p style=""margin:0 0 12px;font-size:14px;line-height:1.6;"">Xin chào <strong>{safeName}</strong>,</p>
-      <p style=""margin:0 0 20px;font-size:14px;line-height:1.6;color:#475569;"">
-        Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản học tập của bạn. Vui lòng nhập mã xác thực 6 chữ số dưới đây để tiếp tục:
-      </p>
+      <p style=""margin:0 0 20px;font-size:14px;line-height:1.6;color:#475569;"">{safeIntro}</p>
       <div style=""text-align:center;margin:24px 0;padding:18px;background:#eef2ff;border:1px dashed #6366f1;border-radius:16px;"">
         <span style=""font-family:'Courier New',monospace;font-size:32px;font-weight:800;letter-spacing:8px;color:#4338ca;"">{otpCode}</span>
       </div>
-      <p style=""margin:0 0 8px;font-size:13px;color:#64748b;"">
+      <p style=""margin:0 0 8px;font-size:13px;color:#64748b;line-height:1.6;"">
         &bull; Mã xác thực có hiệu lực trong vòng <strong>10 phút</strong>.<br/>
-        &bull; Tuyệt đối không chia sẻ mã này cho bất kỳ ai khác.
+        &bull; Tuyệt đối không chia sẻ mã này cho bất kỳ ai khác.<br/>
+        &bull; {safeNote}
       </p>
     </div>
     <div style=""padding:16px 28px;background:#f8fafc;border-top:1px solid #f1f5f9;font-size:12px;color:#94a3b8;text-align:center;"">

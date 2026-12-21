@@ -1,5 +1,5 @@
 {
-  "version": "2026.11.19-ota-v4",
-  "updatedAt": "2026-11-19T15:40:00Z",
-  "releaseNotes": "Nâng cấp toàn diện: OTA Auto-Sync, Offline-First IndexedDB, AI Smart Weakness Radar, Thông báo Đẩy & Sổ tay Markdown chia đôi màn hình."
+  "version": "2026.12.21-ota-v5",
+  "updatedAt": "2026-12-21T13:45:00Z",
+  "releaseNotes": "Bổ sung xác thực OTP Gmail khi đăng ký tài khoản (chống Email ảo), nâng cấp gửi OTP đa kênh HTTPS/SMTP, hỗ trợ PostgreSQL Cloud bền vững và cưỡng chế đăng xuất tức thì khi Admin khóa tài khoản."
 }

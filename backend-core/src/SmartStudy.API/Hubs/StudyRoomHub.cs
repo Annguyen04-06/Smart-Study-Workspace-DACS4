@@ -67,9 +67,18 @@ public class StudyRoomHub : Hub
     }
 
     public static string GetRoomGroupName(int roomId) => $"room-{roomId}";
+    public static string GetUserGroupName(int userId) => $"user-{userId}";
 
     public override async Task OnConnectedAsync()
     {
+        var rawId = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (int.TryParse(rawId, out var userId))
+        {
+            // Đăng ký nhóm cá nhân user-{id} & theo dõi phiên toàn cục để cưỡng chế đăng xuất ngay khi Admin khóa
+            await Groups.AddToGroupAsync(Context.ConnectionId, GetUserGroupName(userId));
+            _presenceTracker.RegisterUserSession(userId, Context.ConnectionId, Context.Abort);
+        }
+
         // OTA qua SignalR: client so sánh với phiên bản đang cài để đồng bộ ngay, không cần chờ chu kỳ kiểm tra 60 giây
         var buildInfo = _versionProvider.GetCurrentVersion();
         await Clients.Caller.SendAsync("ServerVersion", new

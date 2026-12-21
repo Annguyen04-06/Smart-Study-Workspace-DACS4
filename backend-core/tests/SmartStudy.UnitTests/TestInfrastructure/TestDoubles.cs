@@ -26,6 +26,7 @@ public static class TestDbContextFactory
 public sealed class FakeRealtimeNotifier : IStudyRoomRealtimeNotifier
 {
     public List<(int RoomId, string ResourceType, string Title)> Notifications { get; } = new();
+    public List<(int UserId, string Reason)> LockedUsers { get; } = new();
 
     public Task NotifyWorkspaceResourceUpdatedAsync(
         int roomId,
@@ -35,6 +36,15 @@ public sealed class FakeRealtimeNotifier : IStudyRoomRealtimeNotifier
         CancellationToken cancellationToken = default)
     {
         Notifications.Add((roomId, resourceType, resourceTitle));
+        return Task.CompletedTask;
+    }
+
+    public Task NotifyUserAccountLockedAsync(
+        int userId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        LockedUsers.Add((userId, reason));
         return Task.CompletedTask;
     }
 }
@@ -54,6 +64,7 @@ public sealed class FakeFileStorageService : IFileStorageService
 public sealed class FakeEmailSender : IEmailSender
 {
     public string? LastSentOtpCode { get; private set; }
+    public string? LastRegistrationOtpCode { get; private set; }
     public string? LastRecipientEmail { get; private set; }
 
     public Task<EmailDeliveryResult> SendPasswordResetOtpAsync(
@@ -65,6 +76,17 @@ public sealed class FakeEmailSender : IEmailSender
         LastRecipientEmail = recipientEmail;
         LastSentOtpCode = otpCode;
         return Task.FromResult(new EmailDeliveryResult(true, "Đã gửi qua Fake SMTP."));
+    }
+
+    public Task<EmailDeliveryResult> SendRegistrationOtpAsync(
+        string recipientEmail,
+        string recipientName,
+        string otpCode,
+        CancellationToken cancellationToken = default)
+    {
+        LastRecipientEmail = recipientEmail;
+        LastRegistrationOtpCode = otpCode;
+        return Task.FromResult(new EmailDeliveryResult(true, "Đã gửi mã đăng ký qua Fake SMTP."));
     }
 }
 

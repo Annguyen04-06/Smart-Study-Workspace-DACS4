@@ -19,7 +19,63 @@ public class PresenceTracker
     private readonly ConcurrentDictionary<int, Dictionary<int, ConnectedMemberEntry>> _roomPresence = new();
     // ConnectionId -> Danh sách RoomId đang tham gia
     private readonly ConcurrentDictionary<string, HashSet<int>> _connectionRooms = new();
+    // UserId -> (ConnectionId -> AbortAction) theo dõi toàn cục mọi tab/thiết bị kể cả khi đang ở Dashboard/Profile
+    private readonly ConcurrentDictionary<int, Dictionary<string, Action>> _userSessions = new();
     private readonly object _syncLock = new();
+
+    public void RegisterUserSession(int userId, string connectionId, Action abortConnection)
+    {
+        lock (_syncLock)
+        {
+            if (!_userSessions.TryGetValue(userId, out var connections))
+            {
+                connections = new Dictionary<string, Action>(StringComparer.Ordinal);
+                _userSessions[userId] = connections;
+            }
+            connections[connectionId] = abortConnection;
+        }
+    }
+
+    public (IReadOnlyDictionary<int, IReadOnlyList<OnlineRoomUserDto>> AffectedRooms, IReadOnlyList<Action> AbortActions)
+        EvictUserSessions(int userId)
+    {
+        var affectedRooms = new Dictionary<int, IReadOnlyList<OnlineRoomUserDto>>();
+        var abortActions = new List<Action>();
+
+        lock (_syncLock)
+        {
+            if (_userSessions.TryRemove(userId, out var connections))
+            {
+                abortActions.AddRange(connections.Values);
+                foreach (var connId in connections.Keys)
+                {
+                    if (_connectionRooms.TryRemove(connId, out var joinedRooms))
+                    {
+                        foreach (var roomId in joinedRooms)
+                        {
+                            RemoveConnectionFromRoomUnsafe(roomId, userId, connId);
+                            affectedRooms[roomId] = SnapshotOnlineUsersUnsafe(roomId);
+                        }
+                    }
+                }
+            }
+
+            // Quét phòng hờ nếu có kết nối nằm trong _roomPresence nhưng chưa kịp ghi ở _userSessions
+            foreach (var roomId in _roomPresence.Keys.ToList())
+            {
+                if (_roomPresence.TryGetValue(roomId, out var usersInRoom) && usersInRoom.Remove(userId))
+                {
+                    if (usersInRoom.Count == 0)
+                    {
+                        _roomPresence.TryRemove(roomId, out _);
+                    }
+                    affectedRooms[roomId] = SnapshotOnlineUsersUnsafe(roomId);
+                }
+            }
+        }
+
+        return (affectedRooms, abortActions);
+    }
 
     public IReadOnlyList<OnlineRoomUserDto> UserConnectedToRoom(
         int roomId,
@@ -85,6 +141,15 @@ public class PresenceTracker
 
         lock (_syncLock)
         {
+            if (_userSessions.TryGetValue(userId, out var connections))
+            {
+                connections.Remove(connectionId);
+                if (connections.Count == 0)
+                {
+                    _userSessions.TryRemove(userId, out _);
+                }
+            }
+
             if (!_connectionRooms.TryRemove(connectionId, out var joinedRooms))
             {
                 return affectedRooms;

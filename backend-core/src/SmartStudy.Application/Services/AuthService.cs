@@ -15,6 +15,7 @@ namespace SmartStudy.Application.Services;
 /// </summary>
 public interface IAuthService
 {
+    Task<SendRegistrationOtpResponseDto> SendRegistrationOtpAsync(SendRegistrationOtpRequestDto request, CancellationToken cancellationToken = default);
     Task<AuthResponseDto> RegisterAsync(RegisterRequestDto request, CancellationToken cancellationToken = default);
     Task<AuthResponseDto> LoginAsync(LoginRequestDto request, CancellationToken cancellationToken = default);
     Task<ForgotPasswordResponseDto> RequestPasswordResetOtpAsync(ForgotPasswordRequestDto request, CancellationToken cancellationToken = default);
@@ -33,6 +34,7 @@ public class AuthService : IAuthService
 {
     private const long MaxAvatarSizeBytes = 5 * 1024 * 1024;
     private const int OtpExpiryMinutes = 10;
+    private const int OtpResendCooldownSeconds = 45;
     private const int MaxOtpAttempts = 5;
     private static readonly string[] AllowedAvatarExtensions = { ".jpg", ".jpeg", ".png", ".webp" };
 
@@ -68,9 +70,11 @@ public class AuthService : IAuthService
         _emailSender = emailSender;
     }
 
-    public async Task<AuthResponseDto> RegisterAsync(RegisterRequestDto request, CancellationToken cancellationToken = default)
+    public async Task<SendRegistrationOtpResponseDto> SendRegistrationOtpAsync(
+        SendRegistrationOtpRequestDto request,
+        CancellationToken cancellationToken = default)
     {
-        await ValidationHelper.ValidateOrThrowAsync(_registerValidator, request, cancellationToken);
+        await ValidationHelper.ValidateOrThrowAsync(new SendRegistrationOtpRequestValidator(), request, cancellationToken);
 
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
         var normalizedStudentCode = request.StudentCode.Trim().ToUpperInvariant();
@@ -89,6 +93,120 @@ public class AuthService : IAuthService
             throw new DomainException("Mã số sinh viên này đã tồn tại trên hệ thống.");
         }
 
+        // Chống gửi dồn dập OTP (cooldown 45 giây cho mỗi Email)
+        var recentToken = await _context.EmailVerificationTokens
+            .Where(t => t.Email == normalizedEmail && !t.IsUsed)
+            .OrderByDescending(t => t.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (recentToken is not null)
+        {
+            var elapsed = (DateTime.UtcNow - recentToken.CreatedAt).TotalSeconds;
+            if (elapsed < OtpResendCooldownSeconds)
+            {
+                var waitSeconds = Math.Max(1, (int)Math.Ceiling(OtpResendCooldownSeconds - elapsed));
+                throw new DomainException($"Bạn vừa yêu cầu mã OTP. Vui lòng đợi {waitSeconds} giây rồi thử lại.");
+            }
+        }
+
+        // Vô hiệu hóa toàn bộ mã cũ chưa sử dụng của cùng Email
+        var oldTokens = await _context.EmailVerificationTokens
+            .Where(t => t.Email == normalizedEmail && !t.IsUsed)
+            .ToListAsync(cancellationToken);
+        foreach (var old in oldTokens)
+        {
+            old.IsUsed = true;
+        }
+
+        var otpCode = RandomNumberGenerator.GetInt32(100000, 1000000).ToString("D6");
+        var verificationToken = new EmailVerificationToken
+        {
+            Email = normalizedEmail,
+            OtpHash = _passwordHasher.HashPassword(otpCode),
+            ExpiresAt = DateTime.UtcNow.AddMinutes(OtpExpiryMinutes),
+            IsUsed = false,
+            AttemptCount = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        _context.EmailVerificationTokens.Add(verificationToken);
+        await _context.SaveChangesAsync(cancellationToken);
+
+        if (_emailSender is null)
+        {
+            throw new DomainException("Dịch vụ gửi Email xác thực OTP hiện chưa sẵn sàng. Vui lòng liên hệ Quản trị viên.");
+        }
+
+        try
+        {
+            await _emailSender.SendRegistrationOtpAsync(normalizedEmail, request.FullName.Trim(), otpCode, cancellationToken);
+        }
+        catch
+        {
+            // Nếu gửi thư thất bại -> hủy hiệu lực token để người dùng có thể gửi lại ngay mà không vướng cooldown
+            verificationToken.IsUsed = true;
+            await _context.SaveChangesAsync(cancellationToken);
+            throw;
+        }
+
+        return new SendRegistrationOtpResponseDto
+        {
+            MaskedEmail = MaskEmailAddress(normalizedEmail),
+            ExpiresInSeconds = OtpExpiryMinutes * 60,
+            ResendCooldownSeconds = 60
+        };
+    }
+
+    public async Task<AuthResponseDto> RegisterAsync(RegisterRequestDto request, CancellationToken cancellationToken = default)
+    {
+        await ValidationHelper.ValidateOrThrowAsync(_registerValidator, request, cancellationToken);
+
+        var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+        var normalizedStudentCode = request.StudentCode.Trim().ToUpperInvariant();
+        var cleanOtp = new string((request.OtpCode ?? string.Empty).Where(char.IsDigit).ToArray());
+
+        var emailExists = await _context.Users.AnyAsync(u => u.Email.ToLower() == normalizedEmail, cancellationToken);
+        if (emailExists)
+        {
+            throw new DomainException("Địa chỉ Email này đã được đăng ký trong hệ thống.");
+        }
+
+        var codeExists = await _context.Users.AnyAsync(
+            u => u.StudentCode != null && u.StudentCode.ToUpper() == normalizedStudentCode,
+            cancellationToken);
+        if (codeExists)
+        {
+            throw new DomainException("Mã số sinh viên này đã tồn tại trên hệ thống.");
+        }
+
+        // Bắt buộc xác thực mã OTP 6 chữ số đã gửi về Gmail/Email thật trước khi ghi tài khoản vào Database
+        var latestOtpToken = await _context.EmailVerificationTokens
+            .Where(t => t.Email == normalizedEmail && !t.IsUsed)
+            .OrderByDescending(t => t.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (latestOtpToken is null || latestOtpToken.ExpiresAt < DateTime.UtcNow)
+        {
+            throw new DomainException("Mã xác thực OTP đã hết hạn hoặc chưa được gửi. Vui lòng nhấn gửi lại mã mới.");
+        }
+
+        if (latestOtpToken.AttemptCount >= MaxOtpAttempts)
+        {
+            latestOtpToken.IsUsed = true;
+            await _context.SaveChangesAsync(cancellationToken);
+            throw new DomainException("Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu gửi lại mã mới.");
+        }
+
+        if (!_passwordHasher.VerifyPassword(cleanOtp, latestOtpToken.OtpHash))
+        {
+            latestOtpToken.AttemptCount++;
+            await _context.SaveChangesAsync(cancellationToken);
+            var remaining = Math.Max(0, MaxOtpAttempts - latestOtpToken.AttemptCount);
+            throw new DomainException($"Mã xác thực OTP không chính xác (còn {remaining} lượt thử).");
+        }
+
+        latestOtpToken.IsUsed = true;
+
         var user = new User
         {
             StudentCode = normalizedStudentCode,
@@ -97,6 +215,7 @@ public class AuthService : IAuthService
             PasswordHash = _passwordHasher.HashPassword(request.Password),
             Role = UserRole.Student,
             IsLocked = false,
+            IsEmailVerified = true,
             CreatedAt = DateTime.UtcNow
         };
 
@@ -147,10 +266,21 @@ public class AuthService : IAuthService
             throw new ForbiddenAccessException("Tài khoản này đang bị tạm khóa, vui lòng liên hệ Quản trị viên.");
         }
 
-        // Vô hiệu hóa các mã OTP cũ chưa sử dụng của cùng người dùng
+        // Vô hiệu hóa các mã OTP cũ chưa sử dụng của cùng người dùng (kèm kiểm tra cooldown 45 giây)
         var activeTokens = await _context.PasswordResetTokens
             .Where(t => t.UserId == user.Id && !t.IsUsed)
+            .OrderByDescending(t => t.CreatedAt)
             .ToListAsync(cancellationToken);
+
+        if (activeTokens.Count > 0)
+        {
+            var elapsed = (DateTime.UtcNow - activeTokens[0].CreatedAt).TotalSeconds;
+            if (elapsed < OtpResendCooldownSeconds)
+            {
+                var waitSeconds = Math.Max(1, (int)Math.Ceiling(OtpResendCooldownSeconds - elapsed));
+                throw new DomainException($"Bạn vừa yêu cầu mã OTP. Vui lòng đợi {waitSeconds} giây rồi thử lại.");
+            }
+        }
 
         foreach (var old in activeTokens)
         {
@@ -171,9 +301,22 @@ public class AuthService : IAuthService
         _context.PasswordResetTokens.Add(resetToken);
         await _context.SaveChangesAsync(cancellationToken);
 
-        if (_emailSender is not null)
+        if (_emailSender is null)
+        {
+            resetToken.IsUsed = true;
+            await _context.SaveChangesAsync(cancellationToken);
+            throw new DomainException("Dịch vụ gửi thư khôi phục mật khẩu hiện chưa sẵn sàng. Vui lòng liên hệ Quản trị viên.");
+        }
+
+        try
         {
             await _emailSender.SendPasswordResetOtpAsync(user.Email, user.FullName, otpCode, cancellationToken);
+        }
+        catch
+        {
+            resetToken.IsUsed = true;
+            await _context.SaveChangesAsync(cancellationToken);
+            throw;
         }
 
         return new ForgotPasswordResponseDto
@@ -374,6 +517,7 @@ public class AuthService : IAuthService
             AvatarUrl = user.AvatarUrl,
             Role = user.Role.ToString(),
             IsLocked = user.IsLocked,
+            IsEmailVerified = user.IsEmailVerified,
             CreatedAt = user.CreatedAt,
             JoinedRoomsCount = joinedRoomsCount,
             CompletedQuizzesCount = attemptScores.Count,

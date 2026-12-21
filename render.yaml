@@ -44,3 +44,17 @@ services:
         generateValue: true
       - key: AiMicroservice__BaseUrl
         value: http://127.0.0.1:8000
+      # Cấu hình DB PostgreSQL bền vững vĩnh viễn (Neon / Supabase) — tự động ưu tiên thay SQLite khi có DATABASE_URL
+      - key: DATABASE_URL
+        sync: false
+      # Cấu hình gửi Email OTP qua HTTPS cổng 443 (Render Free chặn cổng SMTP 587)
+      - key: EMAIL_RELAY_URL
+        sync: false
+      - key: EMAIL_RELAY_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: GOOGLE_SMTP_EMAIL
+        sync: false
+      - key: GOOGLE_SMTP_APP_PASSWORD
+        sync: false

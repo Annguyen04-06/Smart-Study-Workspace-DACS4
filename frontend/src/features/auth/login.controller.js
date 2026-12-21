@@ -27,6 +27,17 @@ function initLoginPage() {
         return;
     }
 
+    // Hiển thị cảnh báo rõ ràng nếu người dùng vừa bị cưỡng chế đăng xuất do Admin khóa tài khoản
+    const loginParams = new URLSearchParams(window.location.search);
+    if (loginParams.get('reason') === 'locked') {
+        const banner = qs('#login-locked-banner');
+        const msgEl = qs('#login-locked-message');
+        const customMsg = loginParams.get('msg') || 'Tài khoản của bạn đã bị tạm khóa bởi Quản trị viên nên phiên đăng nhập đã bị đăng xuất ngay lập tức.';
+        if (msgEl) msgEl.textContent = customMsg;
+        banner?.classList.remove('hidden');
+        toast.error(customMsg, 6000);
+    }
+
     const homeLink = qs('#login-home-link');
     const backHomeLink = qs('#login-back-home');
     const registerLink = qs('#login-register-link');

@@ -4,6 +4,7 @@
  */
 
 import { requireAdmin } from '../../core/guards/routeGuard.js';
+import { initSessionGuard } from '../../core/guards/sessionGuard.js';
 import { mountNavbar } from '../../shared/components/navbar.component.js';
 import { toast } from '../../shared/components/toast.component.js';
 import { debounce, qs, qsa } from '../../shared/utils/dom.utils.js';
@@ -83,6 +84,7 @@ async function initAdminDashboard() {
     currentAdminUser = requireAdmin();
     if (!currentAdminUser) return;
 
+    initSessionGuard({ manageConnection: true });
     mountNavbar('#app-navbar', 'admin');
 
     try {

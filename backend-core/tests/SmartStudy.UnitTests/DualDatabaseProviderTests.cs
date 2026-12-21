@@ -38,6 +38,33 @@ public class DualDatabaseProviderTests
     }
 
     [Fact]
+    public void NormalizePostgresConnectionString_ConvertsUriFormatToNpgsql()
+    {
+        var uri = "postgresql://neondb_owner:p%40ssword@ep-sample.us-west-2.aws.neon.tech/neondb?sslmode=require";
+        var normalized = DependencyInjection.NormalizePostgresConnectionString(uri);
+
+        Assert.Contains("Host=ep-sample.us-west-2.aws.neon.tech", normalized);
+        Assert.Contains("Database=neondb", normalized);
+        Assert.Contains("Username=neondb_owner", normalized);
+        Assert.Contains("Password=p@ssword", normalized);
+        Assert.Contains("SSL Mode=Require", normalized);
+    }
+
+    [Fact]
+    public void ResolveDatabaseProvider_UsesPostgres_WhenPostgresConnectionIsConfigured()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "Sqlite",
+                ["ConnectionStrings:PostgresConnection"] = "postgresql://user:pass@db.example.com/smartstudy?sslmode=require"
+            })
+            .Build();
+
+        Assert.Equal(DependencyInjection.PostgresProvider, DependencyInjection.ResolveDatabaseProvider(config));
+    }
+
+    [Fact]
     public void AddInfrastructureServices_RegistersSqlServer_ByDefault_AndSqlite_WhenConfigured()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"ssw_di_{Guid.NewGuid():N}");

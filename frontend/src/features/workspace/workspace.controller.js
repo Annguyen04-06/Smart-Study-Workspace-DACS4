@@ -7,6 +7,7 @@
 
 import { ROUTES, buildWorkspaceUrl } from '../../core/config/app.config.js';
 import { requireAuth } from '../../core/guards/routeGuard.js';
+import { initSessionGuard } from '../../core/guards/sessionGuard.js';
 import { signalrClient } from '../../core/realtime/signalrClient.js';
 import { appStore } from '../../core/state/appStore.js';
 import { offlineDb } from '../../core/storage/offlineDb.service.js';
@@ -109,6 +110,8 @@ async function initWorkspace() {
 
     const currentUser = requireAuth();
     if (!currentUser) return;
+
+    initSessionGuard({ manageConnection: false });
 
     qsa('[data-nav-dashboard]').forEach((el) => {
         el.href = ROUTES.STUDENT_DASHBOARD;

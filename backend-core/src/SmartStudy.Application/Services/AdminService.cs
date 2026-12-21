@@ -31,13 +31,16 @@ public class AdminService : IAdminService
 {
     private readonly IAppDbContext _context;
     private readonly IValidator<UpdateRoomStatusRequestDto> _roomStatusValidator;
+    private readonly IStudyRoomRealtimeNotifier? _realtimeNotifier;
 
     public AdminService(
         IAppDbContext context,
-        IValidator<UpdateRoomStatusRequestDto> roomStatusValidator)
+        IValidator<UpdateRoomStatusRequestDto> roomStatusValidator,
+        IStudyRoomRealtimeNotifier? realtimeNotifier = null)
     {
         _context = context;
         _roomStatusValidator = roomStatusValidator;
+        _realtimeNotifier = realtimeNotifier;
     }
 
     public async Task<AdminOverviewDto> GetOverviewAnalyticsAsync(CancellationToken cancellationToken = default)
@@ -209,6 +212,15 @@ public class AdminService : IAdminService
 
         user.IsLocked = !user.IsLocked;
         await _context.SaveChangesAsync(cancellationToken);
+
+        // Khi Quản trị viên khóa tài khoản -> đẩy tín hiệu cưỡng chế đăng xuất tức thì qua SignalR tới mọi tab/thiết bị đang mở
+        if (user.IsLocked && _realtimeNotifier is not null)
+        {
+            await _realtimeNotifier.NotifyUserAccountLockedAsync(
+                user.Id,
+                "Tài khoản của bạn đã bị tạm khóa bởi Quản trị viên.",
+                cancellationToken);
+        }
 
         return new AdminUserDto
         {

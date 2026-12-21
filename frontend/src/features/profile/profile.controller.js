@@ -5,6 +5,7 @@
 
 import { ROUTES, buildWorkspaceUrl, resolveBackendFileUrl } from '../../core/config/app.config.js';
 import { requireAuth } from '../../core/guards/routeGuard.js';
+import { initSessionGuard } from '../../core/guards/sessionGuard.js';
 import { appStore } from '../../core/state/appStore.js';
 import { offlineDb } from '../../core/storage/offlineDb.service.js';
 import { openModal } from '../../shared/components/modal.component.js';
@@ -56,6 +57,7 @@ async function initProfilePage() {
     const sessionUser = requireAuth();
     if (!sessionUser) return;
 
+    initSessionGuard({ manageConnection: true });
     mountNavbar('#app-navbar', 'profile');
 
     const radarContainer = qs('#profile-weakness-radar-container');

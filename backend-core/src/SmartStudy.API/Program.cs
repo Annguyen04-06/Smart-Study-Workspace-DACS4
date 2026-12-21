@@ -10,6 +10,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.OpenApi.Models;
@@ -73,6 +74,7 @@ builder.Services.AddCors(options =>
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddSingleton<PresenceTracker>();
+builder.Services.AddSingleton<AccountLockHubFilter>();
 builder.Services.AddSingleton<RoomPomodoroTracker>();
 builder.Services.AddSingleton<RoomWhiteboardTracker>();
 builder.Services.AddScoped<IStudyRoomRealtimeNotifier, SignalRRealtimeNotifier>();
@@ -141,6 +143,7 @@ builder.Services
     {
         hubOptions.EnableDetailedErrors = builder.Environment.IsDevelopment();
         hubOptions.MaximumReceiveMessageSize = 64 * 1024;
+        hubOptions.AddFilter<AccountLockHubFilter>();
     })
     .AddJsonProtocol(protocol =>
     {

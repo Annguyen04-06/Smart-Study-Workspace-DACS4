@@ -26,6 +26,18 @@ public class AuthController : ControllerBase
         _currentUser = currentUser;
     }
 
+    [HttpPost("register/send-otp")]
+    [AllowAnonymous]
+    public async Task<ActionResult<ApiResponse<SendRegistrationOtpResponseDto>>> SendRegistrationOtp(
+        [FromBody] SendRegistrationOtpRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var data = await _authService.SendRegistrationOtpAsync(request, cancellationToken);
+        return Ok(ApiResponse<SendRegistrationOtpResponseDto>.Ok(
+            data,
+            $"Đã gửi mã OTP 6 chữ số tới hộp thư {data.MaskedEmail}. Vui lòng nhập mã để hoàn tất đăng ký."));
+    }
+
     [HttpPost("register")]
     [AllowAnonymous]
     public async Task<ActionResult<ApiResponse<AuthResponseDto>>> Register(
@@ -33,7 +45,7 @@ public class AuthController : ControllerBase
         CancellationToken cancellationToken)
     {
         var data = await _authService.RegisterAsync(request, cancellationToken);
-        return StatusCode(StatusCodes.Status201Created, ApiResponse<AuthResponseDto>.Ok(data, "Đăng ký tài khoản sinh viên thành công."));
+        return StatusCode(StatusCodes.Status201Created, ApiResponse<AuthResponseDto>.Ok(data, "Xác thực Email và đăng ký tài khoản sinh viên thành công."));
     }
 
     [HttpPost("login")]

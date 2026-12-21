@@ -16,6 +16,7 @@ public class User : BaseEntity
     public string? AvatarUrl { get; set; }
     public UserRole Role { get; set; } = UserRole.Student;
     public bool IsLocked { get; set; }
+    public bool IsEmailVerified { get; set; } = true;
 
     public ICollection<StudyRoom> CreatedRooms { get; set; } = new List<StudyRoom>();
     public ICollection<RoomMember> RoomMemberships { get; set; } = new List<RoomMember>();

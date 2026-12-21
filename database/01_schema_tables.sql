@@ -34,6 +34,7 @@ BEGIN
         [AvatarUrl]     NVARCHAR(500)   NULL,
         [Role]          NVARCHAR(20)    NOT NULL CONSTRAINT [DF_Users_Role] DEFAULT (N'Student'),
         [IsLocked]      BIT             NOT NULL CONSTRAINT [DF_Users_IsLocked] DEFAULT ((0)),
+        [IsEmailVerified] BIT           NOT NULL CONSTRAINT [DF_Users_IsEmailVerified] DEFAULT ((1)),
         [CreatedAt]     DATETIME2(7)    NOT NULL CONSTRAINT [DF_Users_CreatedAt] DEFAULT (SYSUTCDATETIME()),
         CONSTRAINT [PK_Users] PRIMARY KEY CLUSTERED ([Id] ASC)
     );
@@ -291,6 +292,22 @@ BEGIN
         CONSTRAINT [PK_PasswordResetTokens] PRIMARY KEY CLUSTERED ([Id] ASC),
         CONSTRAINT [FK_PasswordResetTokens_Users] FOREIGN KEY ([UserId])
             REFERENCES [dbo].[Users] ([Id]) ON DELETE CASCADE
+    );
+END
+GO
+
+-- 14. Bảng EmailVerificationTokens: Lưu mã OTP 6 chữ số đã băm BCrypt phục vụ xác thực Gmail khi Đăng ký tài khoản
+IF OBJECT_ID(N'[dbo].[EmailVerificationTokens]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[EmailVerificationTokens] (
+        [Id]           INT             IDENTITY(1,1) NOT NULL,
+        [Email]        NVARCHAR(150)   NOT NULL,
+        [OtpHash]      NVARCHAR(255)   NOT NULL,
+        [ExpiresAt]    DATETIME2(7)    NOT NULL,
+        [IsUsed]       BIT             NOT NULL CONSTRAINT [DF_EmailVerificationTokens_IsUsed] DEFAULT ((0)),
+        [AttemptCount] INT             NOT NULL CONSTRAINT [DF_EmailVerificationTokens_AttemptCount] DEFAULT ((0)),
+        [CreatedAt]    DATETIME2(7)    NOT NULL CONSTRAINT [DF_EmailVerificationTokens_CreatedAt] DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT [PK_EmailVerificationTokens] PRIMARY KEY CLUSTERED ([Id] ASC)
     );
 END
 GO

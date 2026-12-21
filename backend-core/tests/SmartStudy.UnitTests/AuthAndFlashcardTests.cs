@@ -42,32 +42,86 @@ public class AuthAndFlashcardTests
     }
 
     [Fact]
-    public async Task RegisterAndLogin_ShouldIssueValidJwt_AndBlockLockedAccount()
+    public async Task RegisterWithOtp_AndLogin_ShouldIssueValidJwt_BlockFakeEmail_AndKickLockedUser()
     {
         using var context = TestDbContextFactory.CreateContext();
-        var authService = CreateAuthService(context);
+        var fakeEmailSender = new FakeEmailSender();
+        var authService = CreateAuthService(context, fakeEmailSender);
 
+        // Chặn Email ảo / tạm thời
+        await Assert.ThrowsAsync<DomainException>(() =>
+            authService.SendRegistrationOtpAsync(new SendRegistrationOtpRequestDto
+            {
+                StudentCode = "SV2026998",
+                FullName = "Fake User",
+                Email = "abc@tempmail.com",
+                Password = "Password@123",
+                ConfirmPassword = "Password@123"
+            }));
+
+        // Chặn đăng ký khi chưa nhập OTP
+        await Assert.ThrowsAsync<DomainException>(() =>
+            authService.RegisterAsync(new RegisterRequestDto
+            {
+                StudentCode = "SV2026999",
+                FullName = "Lê Hoàng Nam",
+                Email = "nam.le@gmail.com",
+                Password = "Password@123",
+                ConfirmPassword = "Password@123",
+                OtpCode = ""
+            }));
+
+        // Gửi OTP Gmail hợp lệ
+        var otpResp = await authService.SendRegistrationOtpAsync(new SendRegistrationOtpRequestDto
+        {
+            StudentCode = "SV2026999",
+            FullName = "Lê Hoàng Nam",
+            Email = "nam.le@gmail.com",
+            Password = "Password@123",
+            ConfirmPassword = "Password@123"
+        });
+        Assert.False(string.IsNullOrWhiteSpace(otpResp.MaskedEmail));
+        Assert.Equal(6, fakeEmailSender.LastRegistrationOtpCode!.Length);
+
+        // Nhập sai OTP bị từ chối
+        await Assert.ThrowsAsync<DomainException>(() =>
+            authService.RegisterAsync(new RegisterRequestDto
+            {
+                StudentCode = "SV2026999",
+                FullName = "Lê Hoàng Nam",
+                Email = "nam.le@gmail.com",
+                Password = "Password@123",
+                ConfirmPassword = "Password@123",
+                OtpCode = fakeEmailSender.LastRegistrationOtpCode == "000000" ? "111111" : "000000"
+            }));
+
+        // Nhập đúng OTP -> lưu vào Database với IsEmailVerified = true
         var registered = await authService.RegisterAsync(new RegisterRequestDto
         {
             StudentCode = "SV2026999",
             FullName = "Lê Hoàng Nam",
-            Email = "nam.le@student.edu.vn",
+            Email = "nam.le@gmail.com",
             Password = "Password@123",
-            ConfirmPassword = "Password@123"
+            ConfirmPassword = "Password@123",
+            OtpCode = fakeEmailSender.LastRegistrationOtpCode!
         });
 
         Assert.False(string.IsNullOrWhiteSpace(registered.Token));
         Assert.Equal("SV2026999", registered.User.StudentCode);
+        Assert.True(registered.User.IsEmailVerified);
+        Assert.True(context.Users.Single(u => u.Id == registered.User.Id).IsEmailVerified);
 
-        // Khóa tài khoản và xác nhận Login ném ForbiddenAccessException (HTTP 403)
-        var entity = context.Users.Single(u => u.Id == registered.User.Id);
-        entity.IsLocked = true;
-        await context.SaveChangesAsync();
+        // Admin khóa tài khoản -> phải bắn sự kiện NotifyUserAccountLockedAsync tức thì VÀ chặn Login (HTTP 403)
+        var fakeNotifier = new FakeRealtimeNotifier();
+        var adminService = new AdminService(context, new UpdateRoomStatusRequestValidator(), fakeNotifier);
+        var lockedDto = await adminService.ToggleUserLockAsync(registered.User.Id, currentAdminId: 999);
+        Assert.True(lockedDto.IsLocked);
+        Assert.Contains(fakeNotifier.LockedUsers, entry => entry.UserId == registered.User.Id);
 
         await Assert.ThrowsAsync<ForbiddenAccessException>(() =>
             authService.LoginAsync(new LoginRequestDto
             {
-                Email = "nam.le@student.edu.vn",
+                Email = "nam.le@gmail.com",
                 Password = "Password@123"
             }));
     }
@@ -144,13 +198,23 @@ public class AuthAndFlashcardTests
         var fakeEmailSender = new FakeEmailSender();
         var authService = CreateAuthService(context, fakeEmailSender);
 
-        await authService.RegisterAsync(new RegisterRequestDto
+        await authService.SendRegistrationOtpAsync(new SendRegistrationOtpRequestDto
         {
             StudentCode = "23IT888",
             FullName = "Võ Thảo Vy",
             Email = "vy.test@vku.udn.vn",
             Password = "OldPassword@123",
             ConfirmPassword = "OldPassword@123"
+        });
+
+        await authService.RegisterAsync(new RegisterRequestDto
+        {
+            StudentCode = "23IT888",
+            FullName = "Võ Thảo Vy",
+            Email = "vy.test@vku.udn.vn",
+            Password = "OldPassword@123",
+            ConfirmPassword = "OldPassword@123",
+            OtpCode = fakeEmailSender.LastRegistrationOtpCode!
         });
 
         var resetResp = await authService.RequestPasswordResetOtpAsync(new ForgotPasswordRequestDto

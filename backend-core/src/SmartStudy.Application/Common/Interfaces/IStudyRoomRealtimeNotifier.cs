@@ -12,4 +12,13 @@ public interface IStudyRoomRealtimeNotifier
         string resourceTitle,
         string actorName,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Đẩy sự kiện khóa tài khoản tức thì tới toàn bộ thiết bị/tab đang đăng nhập của người dùng
+    /// và ngắt kết nối thời gian thực ngay khi Quản trị viên khóa tài khoản.
+    /// </summary>
+    Task NotifyUserAccountLockedAsync(
+        int userId,
+        string reason,
+        CancellationToken cancellationToken = default);
 }

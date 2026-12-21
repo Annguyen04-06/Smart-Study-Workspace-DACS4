@@ -2,8 +2,27 @@
  * Kiểm tra tính hợp lệ của dữ liệu biểu mẫu phía Client trước khi gọi REST API.
  */
 
+const DISPOSABLE_EMAIL_DOMAINS = new Set([
+    '10minutemail.com', '10minutemail.net', 'tempmail.com', 'temp-mail.org', 'temp-mail.io',
+    'tmpmail.net', 'tmpmail.org', 'guerrillamail.com', 'guerrillamail.net', 'guerrillamail.org',
+    'guerrillamailblock.com', 'grr.la', 'sharklasers.com', 'mailinator.com', 'mailinator.net',
+    'yopmail.com', 'yopmail.fr', 'yopmail.net', 'trashmail.com', 'trashmail.net',
+    'getnada.com', 'nada.email', 'fakeinbox.com', 'fakemailgenerator.com', 'throwawaymail.com',
+    'dispostable.com', 'maildrop.cc', 'mohmal.com', 'emailondeck.com', 'burnermail.io',
+    'mailnesia.com', 'mytemp.email', 'mintemail.com', 'spam4.me', 'bccto.me',
+    'anonbox.net', 'discard.email', 'moakt.com', 'inboxkitten.com', 'crazymailing.com',
+    'emailfake.com', 'generator.email', 'mailcatch.com', 'tempail.com', 'tempr.email'
+]);
+
 export function isValidEmail(email) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+}
+
+export function isDisposableEmail(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    const atIdx = clean.lastIndexOf('@');
+    if (atIdx < 0) return false;
+    return DISPOSABLE_EMAIL_DOMAINS.has(clean.slice(atIdx + 1));
 }
 
 export function isValidStudentCode(code) {

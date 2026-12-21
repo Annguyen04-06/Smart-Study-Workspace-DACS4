@@ -175,6 +175,16 @@
             </div>
 
             <div class="saas-card spotlight-surface backdrop-blur-xl p-6 sm:p-7 shadow-xl shadow-slate-900/[0.04]">
+                <!-- Cảnh báo khi tài khoản vừa bị Quản trị viên khóa và cưỡng chế đăng xuất tức thì -->
+                <div id="login-locked-banner" class="hidden mb-4 rounded-xl border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/15 p-3.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2.5" role="alert">
+                    <svg class="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.34 16c-.77 1.33.19 3 1.73 3z"/>
+                    </svg>
+                    <p id="login-locked-message" class="font-semibold leading-relaxed">
+                        Tài khoản của bạn đã bị tạm khóa bởi Quản trị viên nên phiên đăng nhập đã bị đăng xuất ngay lập tức.
+                    </p>
+                </div>
+
                 <form id="login-form" class="space-y-4" novalidate>
                     <!-- Ô Email có Icon -->
                     <div>
