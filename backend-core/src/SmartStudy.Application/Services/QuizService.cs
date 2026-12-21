@@ -210,11 +210,11 @@ public class QuizService : IQuizService
                 UserId = currentUserId,
                 RoomId = roomId,
                 FeatureType = AiFeatureType.GenerateQuiz,
-                ModelName = "gemini-2.5-flash",
+                ModelName = "gemini-3.5-flash-lite",
                 IsSuccess = false,
                 CreatedAt = DateTime.UtcNow
             });
-            await _context.SaveChangesAsync(cancellationToken);
+            await _context.SaveChangesAsync(CancellationToken.None);
             throw new DomainException($"Không thể sinh đề trắc nghiệm từ AI: {ex.Message}");
         }
 

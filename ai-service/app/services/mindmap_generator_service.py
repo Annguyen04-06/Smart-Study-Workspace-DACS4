@@ -12,6 +12,7 @@ from app.prompts.academic_prompts import (
 )
 from app.schemas.base import TokenUsageMetadata
 from app.schemas.mindmap_schema import GenerateMindmapRequest, GeneratedMindmapPayload
+from app.services.context_utils import build_compact_study_context
 from app.services.gemini_client import GeminiClientWrapper
 from app.services.local_grounded_nlp import build_extractive_mindmap
 
@@ -50,13 +51,11 @@ class MindmapGeneratorService:
         if not self._gemini.is_configured:
             return build_extractive_mindmap(request, started_at)
 
-        combined_source = request.extracted_text.strip()
-        if request.ai_summary:
-            combined_source = (
-                f"Tóm tắt trọng tâm:\n{request.ai_summary.strip()}\n\n"
-                f"Nội dung chi tiết:\n{combined_source}"
-            )
-        trimmed_source = combined_source[: self._settings.max_context_chars]
+        trimmed_source = build_compact_study_context(
+            extracted_text=request.extracted_text,
+            ai_summary=request.ai_summary,
+            max_chars=self._settings.structured_context_chars,
+        )
 
         prompt = build_mindmap_generation_prompt(
             material_title=request.material_title,

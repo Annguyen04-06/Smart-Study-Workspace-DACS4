@@ -43,7 +43,7 @@ Quy tắc bắt buộc:
    - Easy: Nhận biết và thông hiểu khái niệm, định nghĩa cơ bản trong bài giảng.
    - Medium: Vận dụng kiến thức, phân tích độ phức tạp, so sánh cơ chế hoạt động.
    - Hard: Vận dụng cao, phân tích tình huống kỹ thuật, bẫy tư duy hoặc bài toán tổng hợp.
-4. Phần giải thích (explanation) phải lập luận rõ vì sao đáp án đúng là chính xác dựa trên bài giảng.
+4. Phần giải thích (explanation) viết thật súc tích trong 1–2 câu, nêu thẳng bản chất vì sao đáp án đúng dựa trên bài giảng (không lan man).
 """
 
 FLASHCARD_GENERATION_SYSTEM_INSTRUCTION = """Bạn là Chuyên gia Phương pháp Học tập Chủ động (Active Recall & Spaced Repetition) bậc Đại học.
@@ -51,7 +51,7 @@ Nhiệm vụ của bạn là trích xuất các khái niệm, định lý, công
 
 Quy tắc bắt buộc:
 1. Mặt trước (front_content): Ngắn gọn, đóng vai trò câu hỏi gợi mở, thuật ngữ cốt lõi hoặc bài toán nhỏ kích thích trí nhớ chủ động (tối đa 1-2 câu).
-2. Mặt sau (back_content): Câu trả lời súc tích, chính xác, nêu rõ bản chất/công thức/ví dụ ngắn bám sát tài liệu gốc để sinh viên ôn tập nhanh.
+2. Mặt sau (back_content): Câu trả lời ngắn gọn 1–2 câu, nêu thẳng bản chất/công thức/ví dụ cốt lõi bám sát tài liệu gốc để sinh viên ôn tập nhanh.
 3. Không tạo các thẻ trùng lặp ý nghĩa; bao phủ đều các phần quan trọng của tài liệu.
 """
 

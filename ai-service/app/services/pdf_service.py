@@ -18,6 +18,7 @@ from app.prompts.academic_prompts import (
 )
 from app.schemas.base import TokenUsageMetadata
 from app.schemas.pdf_schema import PdfExtractionResult
+from app.services.context_utils import sample_balanced_text
 from app.services.gemini_client import GeminiClientWrapper
 from app.services.local_grounded_nlp import build_extractive_pdf_summary
 
@@ -120,12 +121,14 @@ class PdfProcessingService:
         chunks = self.split_into_chunks(cleaned_text)
 
         if self._gemini.is_configured:
-            context_for_ai = cleaned_text[: self._settings.max_context_chars]
+            context_for_ai = sample_balanced_text(cleaned_text, self._settings.summary_context_chars)
             prompt = build_pdf_summary_prompt(title=title, cleaned_text=context_for_ai)
             ai_summary, usage = await self._gemini.generate_text(
                 prompt=prompt,
                 system_instruction=PDF_SUMMARY_SYSTEM_INSTRUCTION,
                 temperature=0.25,
+                disable_thinking=True,
+                timeout_seconds=self._settings.summary_request_timeout_seconds,
             )
         else:
             ai_summary, usage = build_extractive_pdf_summary(title, cleaned_text, started_at)

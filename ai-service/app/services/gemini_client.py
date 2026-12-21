@@ -47,13 +47,14 @@ class GeminiClientWrapper:
     FALLBACK_FLASH_MODELS: tuple[str, ...] = (
         "gemini-3.5-flash-lite",
         "gemini-flash-lite-latest",
-        "gemini-3-flash-preview",
         "gemini-2.5-flash",
+        "gemini-3-flash-preview",
     )
 
-    # Chọn model theo độ trễ thực tế: model ra chữ đầu tiên quá chậm (>6s) bị xếp cuối 5 phút, model 404 bị xếp cuối 1 giờ
+    # Chọn model theo độ trễ thực tế: model chậm/503/504 bị tạm xếp cuối, model 404 bị xếp cuối 1 giờ
     SLOW_FIRST_CHUNK_MS = 6000
-    SLOW_MODEL_COOLDOWN_SECONDS = 300
+    SLOW_MODEL_COOLDOWN_SECONDS = 180
+    UNAVAILABLE_MODEL_COOLDOWN_SECONDS = 90
     MISSING_MODEL_COOLDOWN_SECONDS = 3600
     QUOTA_COOLDOWN_SECONDS = 60
     PERSISTED_KEY_PATH = Path("/app/data/gemini_api_key.txt")
@@ -135,12 +136,20 @@ class GeminiClientWrapper:
         return candidates
 
     def _get_candidate_models(self) -> list[str]:
-        """Xây dựng chuỗi model ưu tiên bắt đầu từ model vừa chạy thành công gần nhất."""
+        """
+        Xây dựng chuỗi model theo thứ tự tốc độ ưu tiên (Flash-Lite trước, Preview cuối).
+        Model đang quá tải/lỗi (503/504/429/404) tự chìm xuống cuối trong thời gian cooldown,
+        hết cooldown tự động quay lại model nhanh nhất thay vì kẹt vĩnh viễn ở model fallback chậm.
+        """
         ordered: list[str] = []
-        for m in (self._last_working_model, self._configured_model, *self.FALLBACK_FLASH_MODELS):
+        primary = (
+            "gemini-3.5-flash-lite"
+            if self._configured_model == "gemini-2.5-flash"
+            else self._configured_model
+        )
+        for m in (primary, *self.FALLBACK_FLASH_MODELS, self._configured_model, self._last_working_model):
             if m and m not in ordered:
                 ordered.append(m)
-        # Model đang bị hạ hạng (quá chậm / không tồn tại) được dời xuống cuối, vẫn giữ thứ tự tương đối
         now = time.monotonic()
         demoted = {m for m, until in self._demoted_until.items() if until > now}
         return [m for m in ordered if m not in demoted] + [m for m in ordered if m in demoted]
@@ -162,7 +171,12 @@ class GeminiClientWrapper:
             or "NOT_FOUND" in err_upper
             or "NO LONGER AVAILABLE" in err_upper
             or "503" in err_upper
+            or "504" in err_upper
             or "UNAVAILABLE" in err_upper
+            or "DEADLINE_EXCEEDED" in err_upper
+            or "GATEWAY TIMEOUT" in err_upper
+            or "TIMED OUT" in err_upper
+            or "TIMEOUT" in err_upper
             or "HIGH DEMAND" in err_upper
             or GeminiClientWrapper._is_quota_error(err_upper)
         )
@@ -231,6 +245,12 @@ class GeminiClientWrapper:
                             self._demote_model(candidate_model, self.MISSING_MODEL_COOLDOWN_SECONDS, "model không tồn tại với khóa này")
                         elif self._is_quota_error(err_upper) and key == self._api_key:
                             self._demote_model(candidate_model, self.QUOTA_COOLDOWN_SECONDS, "hết hạn mức (429) trong phút này")
+                        elif key == self._api_key:
+                            self._demote_model(
+                                candidate_model,
+                                self.UNAVAILABLE_MODEL_COOLDOWN_SECONDS,
+                                "model quá tải/chậm (503/504/timeout)",
+                            )
                         continue
 
                     break
@@ -377,6 +397,8 @@ class GeminiClientWrapper:
         temperature: float,
         max_output_tokens: int | None,
         thinking_config: types.ThinkingConfig | None,
+        response_mime_type: str | None = None,
+        response_schema: type[BaseModel] | None = None,
     ) -> types.GenerateContentConfig:
         config_kwargs: dict[str, object] = {
             "system_instruction": system_instruction,
@@ -386,6 +408,10 @@ class GeminiClientWrapper:
             config_kwargs["max_output_tokens"] = max_output_tokens
         if thinking_config is not None:
             config_kwargs["thinking_config"] = thinking_config
+        if response_mime_type:
+            config_kwargs["response_mime_type"] = response_mime_type
+        if response_schema is not None:
+            config_kwargs["response_schema"] = response_schema
         return types.GenerateContentConfig(**config_kwargs)
 
     async def _call_text_model(
@@ -397,11 +423,20 @@ class GeminiClientWrapper:
         temperature: float,
         max_output_tokens: int | None,
         disable_thinking: bool,
+        response_mime_type: str | None = None,
+        response_schema: type[BaseModel] | None = None,
     ) -> object:
         """Gọi model với cấu hình suy luận nhanh nhất mà model chấp nhận; ghi nhớ để các lần sau gọi trúng ngay."""
         options = self._fast_thinking_options(model, disable_thinking)
         for index, thinking_config in enumerate(options):
-            config = self._build_text_config(system_instruction, temperature, max_output_tokens, thinking_config)
+            config = self._build_text_config(
+                system_instruction,
+                temperature,
+                max_output_tokens,
+                thinking_config,
+                response_mime_type=response_mime_type,
+                response_schema=response_schema,
+            )
             try:
                 return await request_fn(client, model, config)
             except Exception as exc:
@@ -431,14 +466,25 @@ class GeminiClientWrapper:
         system_instruction: str,
         temperature: float = 0.35,
         max_output_tokens: int | None = None,
-        disable_thinking: bool = False,
+        disable_thinking: bool = True,
+        timeout_seconds: float | None = None,
     ) -> tuple[str, TokenUsageMetadata]:
         """Sinh văn bản học thuật tự do (Markdown + KaTeX) cho Tóm tắt PDF và Trợ giảng @bot (bản không stream)."""
         if not self.is_configured:
             raise AiConfigurationError("Chưa cấu hình khóa GEMINI_API_KEY hợp lệ.")
 
+        effective_timeout = timeout_seconds or self._settings.summary_request_timeout_seconds
+
         async def request_content(client: genai.Client, model: str, config: types.GenerateContentConfig) -> object:
-            return await client.aio.models.generate_content(model=model, contents=prompt, config=config)
+            try:
+                return await asyncio.wait_for(
+                    client.aio.models.generate_content(model=model, contents=prompt, config=config),
+                    effective_timeout,
+                )
+            except TimeoutError as exc:
+                raise AiGenerationError(
+                    f"504 DEADLINE_EXCEEDED: model {model} vượt quá {effective_timeout:g} giây."
+                ) from exc
 
         started_at = time.perf_counter()
         response, used_model = await self._execute_with_resilience(
@@ -453,6 +499,10 @@ class GeminiClientWrapper:
             raise AiGenerationError("Google Gemini trả về nội dung rỗng.")
 
         usage = self._extract_usage(response, used_model, started_at)
+        logger.info(
+            "[Gemini Text] model=%s | duration=%dms | prompt=%d | out=%d",
+            used_model, usage.duration_ms, usage.prompt_tokens, usage.completion_tokens,
+        )
         return text_output, usage
 
     async def stream_text(
@@ -532,23 +582,43 @@ class GeminiClientWrapper:
         system_instruction: str,
         schema_cls: type[TSchema],
         temperature: float = 0.25,
+        disable_thinking: bool = True,
+        timeout_seconds: float | None = None,
     ) -> tuple[TSchema, TokenUsageMetadata]:
-        """Sinh dữ liệu có cấu trúc JSON khớp 100% với Pydantic v2 Schema (Quiz & Flashcards)."""
+        """
+        Sinh dữ liệu có cấu trúc JSON khớp 100% với Pydantic v2 Schema (Quiz, Flashcards, Mindmap, Weakness Radar).
+        Tắt suy luận thừa (thinking_level=minimal / thinking_budget=0) và giới hạn chờ mỗi model (~22s)
+        để tránh treo 120s như khi gemini-3-flash-preview quá tải.
+        """
         if not self.is_configured:
             raise AiConfigurationError("Chưa cấu hình khóa GEMINI_API_KEY hợp lệ.")
+
+        effective_timeout = timeout_seconds or self._settings.structured_request_timeout_seconds
+
+        async def request_structured(client: genai.Client, model: str, config: types.GenerateContentConfig) -> object:
+            try:
+                return await asyncio.wait_for(
+                    client.aio.models.generate_content(model=model, contents=prompt, config=config),
+                    effective_timeout,
+                )
+            except TimeoutError as exc:
+                raise AiGenerationError(
+                    f"504 DEADLINE_EXCEEDED: model {model} không hoàn tất JSON sau {effective_timeout:g} giây."
+                ) from exc
 
         started_at = time.perf_counter()
         response, used_model = await self._execute_with_resilience(
             self._api_key,
-            lambda c, m: c.aio.models.generate_content(
-                model=m,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    response_mime_type="application/json",
-                    response_schema=schema_cls,
-                ),
+            lambda c, m: self._call_text_model(
+                c,
+                m,
+                request_structured,
+                system_instruction,
+                temperature,
+                max_output_tokens=None,
+                disable_thinking=disable_thinking,
+                response_mime_type="application/json",
+                response_schema=schema_cls,
             ),
         )
 
@@ -567,4 +637,8 @@ class GeminiClientWrapper:
                 ) from exc
 
         usage = self._extract_usage(response, used_model, started_at)
+        logger.info(
+            "[Gemini Structured] schema=%s | model=%s | duration=%dms | prompt=%d | out=%d",
+            schema_cls.__name__, used_model, usage.duration_ms, usage.prompt_tokens, usage.completion_tokens,
+        )
         return validated, usage

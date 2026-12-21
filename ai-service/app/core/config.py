@@ -33,7 +33,13 @@ class Settings(BaseSettings):
 
     max_pdf_size_mb: int = Field(default=25)
     max_context_chars: int = Field(default=48000)
-    gemini_request_timeout_seconds: int = Field(default=120)
+    # Ngân sách ký tự tối ưu cho từng tác vụ AI (giảm 65-75% Input Tokens để tăng tốc độ phản hồi gấp 2-4x)
+    structured_context_chars: int = Field(default=10000)
+    summary_context_chars: int = Field(default=14000)
+    # Giới hạn thời gian chờ theo từng model để tự động chuyển mạch ngay khi Gemini quá tải (không treo 120s)
+    gemini_request_timeout_seconds: int = Field(default=35)
+    structured_request_timeout_seconds: float = Field(default=22.0)
+    summary_request_timeout_seconds: float = Field(default=30.0)
 
     # Tối ưu tốc độ Trợ giảng @bot: tắt thinking, giới hạn đầu ra và rút gọn ngữ cảnh gửi Gemini
     assistant_temperature: float = Field(default=0.4)

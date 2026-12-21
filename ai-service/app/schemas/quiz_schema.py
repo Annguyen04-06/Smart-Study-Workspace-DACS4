@@ -28,7 +28,7 @@ class GeneratedQuizQuestionSchema(BaseModel):
         description="Ký tự đáp án đúng duy nhất: A, B, C hoặc D"
     )
     explanation: str = Field(
-        description="Giải thích học thuật chi tiết vì sao đáp án đó đúng dựa trên tài liệu"
+        description="Giải thích súc tích 1-2 câu vì sao đáp án đó đúng dựa trên tài liệu"
     )
 
 
