@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Mail;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SmartStudy.Application.Common.Interfaces;
@@ -204,7 +205,15 @@ public class GoogleSmtpEmailSender : IEmailSender
             }
         }
 
-        _logger.LogError("[SmartStudy OTP] Toàn bộ kênh gửi thư đều thất bại cho {Recipient}: {Details}", recipientEmail, string.Join(" | ", channelErrors));
+        var combinedErrors = string.Join(" | ", channelErrors);
+        _logger.LogError("[SmartStudy OTP] Toàn bộ kênh gửi thư đều thất bại cho {Recipient}: {Details}", recipientEmail, combinedErrors);
+
+        if (combinedErrors.Contains("User-rate limit exceeded", StringComparison.OrdinalIgnoreCase)
+            || combinedErrors.Contains("giới hạn", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DomainException("Hộp thư gửi OTP của hệ thống tạm chạm giới hạn tốc độ Gmail. Vui lòng thử lại sau ít phút hoặc liên hệ Quản trị viên.");
+        }
+
         throw new DomainException("Không thể gửi thư xác thực OTP tới địa chỉ Email này lúc này. Vui lòng thử lại sau giây lát.");
     }
 
@@ -218,7 +227,7 @@ public class GoogleSmtpEmailSender : IEmailSender
         CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient("EmailHttpsDelivery");
-        var payload = new
+        var payloadJson = JsonSerializer.Serialize(new
         {
             secret = relaySecret,
             to = recipientEmail.Trim(),
@@ -226,13 +235,15 @@ public class GoogleSmtpEmailSender : IEmailSender
             senderName = _settings.SenderName,
             subject,
             htmlBody
-        };
+        });
 
-        using var response = await client.PostAsJsonAsync(relayUrl, payload, cancellationToken);
+        // Dùng StringContent (luôn kèm Content-Length rõ ràng) thay vì chunked stream để Google Apps Script không trả lỗi 411
+        using var content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync(relayUrl, content, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Truncate(body, 180)}");
+            throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Truncate(body, 220)}");
         }
 
         // Google Apps Script trả HTTP 200 kể cả khi JSON bên trong là { "ok": false }
@@ -240,7 +251,7 @@ public class GoogleSmtpEmailSender : IEmailSender
             || body.Contains("\"ok\": false", StringComparison.OrdinalIgnoreCase)
             || body.Contains("\"success\":false", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException($"Relay báo lỗi: {Truncate(body, 180)}");
+            throw new InvalidOperationException($"Relay báo lỗi: {Truncate(body, 220)}");
         }
     }
 
