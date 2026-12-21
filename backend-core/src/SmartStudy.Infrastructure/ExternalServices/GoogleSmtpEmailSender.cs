@@ -13,10 +13,10 @@ namespace SmartStudy.Infrastructure.ExternalServices;
 
 /// <summary>
 /// Cấu hình gửi Email OTP đa kênh:
-/// - Render Free Tier chặn cổng SMTP ra ngoài (25/465/587), nên ưu tiên các kênh HTTPS cổng 443:
-///   1. Google Apps Script / HTTPS Mail Relay (EmailRelayUrl + EmailRelaySecret)
-///   2. Brevo Transactional Email API v3 (BrevoApiKey — miễn phí 300 thư/ngày tới mọi Gmail)
-///   3. Resend Email API (ResendApiKey — miễn phí 100 thư/ngày)
+/// - Render Free Tier chặn cổng SMTP ra ngoài (25/465/587), nên ưu tiên các API HTTPS cổng 443 chuyên nghiệp:
+///   1. Resend Email API (ResendApiKey + ResendFromEmail — miễn phí 3.000 thư/tháng, xác thực tên miền riêng)
+///   2. Brevo Transactional Email API v3 (BrevoApiKey + BrevoSenderEmail/SenderEmail — miễn phí 300 thư/ngày)
+///   3. Google Apps Script / HTTPS Mail Relay (RelayUrl + RelaySecret — kênh dự phòng miễn phí)
 /// - Trên máy Local Windows hoặc VPS chuẩn (cổng 587 mở): gửi trực tiếp qua Google Gmail SMTP.
 /// </summary>
 public class GoogleSmtpSettings
@@ -34,13 +34,14 @@ public class GoogleSmtpSettings
     public string RelayUrl { get; set; } = string.Empty;
     public string RelaySecret { get; set; } = string.Empty;
     public string BrevoApiKey { get; set; } = string.Empty;
+    public string BrevoSenderEmail { get; set; } = string.Empty;
     public string ResendApiKey { get; set; } = string.Empty;
     public string ResendFromEmail { get; set; } = string.Empty;
 }
 
 /// <summary>
 /// Dịch vụ gửi Email mã OTP thật cho cả Quên Mật khẩu và Xác thực Gmail Đăng ký tài khoản.
-/// Tự động chọn kênh khả dụng: HTTPS Relay -> Brevo API v3 -> Resend API -> Google Gmail SMTP (Port 587).
+/// Tự động chọn kênh theo độ tin cậy: Resend API -> Brevo API v3 -> HTTPS Relay -> Google Gmail SMTP (Port 587).
 /// </summary>
 public class GoogleSmtpEmailSender : IEmailSender
 {
@@ -121,12 +122,13 @@ public class GoogleSmtpEmailSender : IEmailSender
         var relayUrl = FirstNonEmpty(_settings.RelayUrl, Environment.GetEnvironmentVariable("EMAIL_RELAY_URL"));
         var relaySecret = FirstNonEmpty(_settings.RelaySecret, Environment.GetEnvironmentVariable("EMAIL_RELAY_SECRET"));
         var brevoKey = FirstNonEmpty(_settings.BrevoApiKey, Environment.GetEnvironmentVariable("BREVO_API_KEY"));
+        var brevoSender = FirstNonEmpty(_settings.BrevoSenderEmail, Environment.GetEnvironmentVariable("BREVO_SENDER_EMAIL"), senderEmail);
         var resendKey = FirstNonEmpty(_settings.ResendApiKey, Environment.GetEnvironmentVariable("RESEND_API_KEY"));
         var resendFrom = FirstNonEmpty(_settings.ResendFromEmail, Environment.GetEnvironmentVariable("RESEND_FROM_EMAIL"), senderEmail);
 
-        var hasHttpsChannel = !string.IsNullOrWhiteSpace(relayUrl)
+        var hasHttpsChannel = !string.IsNullOrWhiteSpace(resendKey)
             || !string.IsNullOrWhiteSpace(brevoKey)
-            || !string.IsNullOrWhiteSpace(resendKey);
+            || !string.IsNullOrWhiteSpace(relayUrl);
         var hasSmtpChannel = !string.IsNullOrWhiteSpace(senderEmail) && !string.IsNullOrWhiteSpace(normalizedAppPassword);
 
         if (!hasHttpsChannel && !hasSmtpChannel)
@@ -136,7 +138,39 @@ public class GoogleSmtpEmailSender : IEmailSender
 
         var channelErrors = new List<string>();
 
-        // 1. Kênh HTTPS Relay (Google Apps Script Web App gửi trực tiếp từ Gmail của hệ thống — vượt rào cản cổng 587 trên Render Free)
+        // 1. Kênh Resend API (cổng 443 HTTPS — hiện đại, ổn định, miễn phí 3.000 thư/tháng với tên miền riêng)
+        if (!string.IsNullOrWhiteSpace(resendKey) && !string.IsNullOrWhiteSpace(resendFrom))
+        {
+            try
+            {
+                await SendViaResendApiAsync(resendKey, resendFrom, recipientEmail, subject, htmlBody, cancellationToken);
+                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Resend API từ {Sender} tới {Recipient}.", resendFrom, recipientEmail);
+                return new EmailDeliveryResult(true, successNote);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua Resend API thất bại tới {Recipient}.", recipientEmail);
+                channelErrors.Add($"Resend API: {ex.Message}");
+            }
+        }
+
+        // 2. Kênh Brevo Transactional Email API v3 (cổng 443 HTTPS — miễn phí 300 thư/ngày, tốc độ cao)
+        if (!string.IsNullOrWhiteSpace(brevoKey) && !string.IsNullOrWhiteSpace(brevoSender))
+        {
+            try
+            {
+                await SendViaBrevoApiAsync(brevoKey, brevoSender, recipientEmail, recipientName, subject, htmlBody, cancellationToken);
+                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Brevo API v3 từ {Sender} tới {Recipient}.", brevoSender, recipientEmail);
+                return new EmailDeliveryResult(true, successNote);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua Brevo API v3 thất bại tới {Recipient}.", recipientEmail);
+                channelErrors.Add($"Brevo API: {ex.Message}");
+            }
+        }
+
+        // 3. Kênh HTTPS Relay dự phòng (Google Apps Script Web App — vượt rào cản cổng 587 trên Render Free)
         if (!string.IsNullOrWhiteSpace(relayUrl))
         {
             try
@@ -149,38 +183,6 @@ public class GoogleSmtpEmailSender : IEmailSender
             {
                 _logger.LogError(ex, "[SmartStudy OTP] Gửi qua HTTPS Relay thất bại tới {Recipient}.", recipientEmail);
                 channelErrors.Add($"HTTPS Relay: {ex.Message}");
-            }
-        }
-
-        // 2. Kênh Brevo Transactional Email API v3 (miễn phí 300 thư/ngày, cổng 443 HTTPS)
-        if (!string.IsNullOrWhiteSpace(brevoKey) && !string.IsNullOrWhiteSpace(senderEmail))
-        {
-            try
-            {
-                await SendViaBrevoApiAsync(brevoKey, senderEmail, recipientEmail, recipientName, subject, htmlBody, cancellationToken);
-                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Brevo API v3 tới {Recipient}.", recipientEmail);
-                return new EmailDeliveryResult(true, successNote);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua Brevo API v3 thất bại tới {Recipient}.", recipientEmail);
-                channelErrors.Add($"Brevo API: {ex.Message}");
-            }
-        }
-
-        // 3. Kênh Resend API (cổng 443 HTTPS)
-        if (!string.IsNullOrWhiteSpace(resendKey) && !string.IsNullOrWhiteSpace(resendFrom))
-        {
-            try
-            {
-                await SendViaResendApiAsync(resendKey, resendFrom, recipientEmail, subject, htmlBody, cancellationToken);
-                _logger.LogInformation("[SmartStudy OTP] Đã gửi Email qua Resend API tới {Recipient}.", recipientEmail);
-                return new EmailDeliveryResult(true, successNote);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "[SmartStudy OTP] Gửi qua Resend API thất bại tới {Recipient}.", recipientEmail);
-                channelErrors.Add($"Resend API: {ex.Message}");
             }
         }
 

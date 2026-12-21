@@ -48,11 +48,17 @@ services:
       - key: DATABASE_URL
         sync: false
       # Cấu hình gửi Email OTP qua HTTPS cổng 443 (Render Free chặn cổng SMTP 587)
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM_EMAIL
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
       - key: EMAIL_RELAY_URL
         sync: false
       - key: EMAIL_RELAY_SECRET
-        sync: false
-      - key: BREVO_API_KEY
         sync: false
       - key: GOOGLE_SMTP_EMAIL
         sync: false
